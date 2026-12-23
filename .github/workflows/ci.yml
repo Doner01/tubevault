@@ -31,7 +31,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libdbus-1-3 libegl1 libfontconfig1 libgl1 libxkbcommon0
+          sudo apt-get install -y libdbus-1-3 libegl1 libfontconfig1 libgl1 libva-drm2 libxkbcommon0
       - name: Non-GUI tests and coverage
         run: >
           uv run pytest
