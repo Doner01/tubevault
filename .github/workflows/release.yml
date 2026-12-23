@@ -1,0 +1,103 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - name: Determine version
+        id: version
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -match '^v(.+)$') {
+            "version=$($Matches[1])" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            "version=0.1.0" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+      - name: Build executables with PyInstaller
+        run: uv run pyinstaller --noconfirm --clean packaging/tubevault.spec
+      - name: Build TubeVault-Setup.exe with Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            $default = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $default) {
+              $isccPath = $default
+            } else {
+              choco install innosetup -y --no-progress
+              $isccPath = $default
+            }
+          } else {
+            $isccPath = $iscc.Source
+          }
+          & $isccPath "/DAppVersion=${{ steps.version.outputs.version }}" packaging\tubevault.iss
+      - name: Package portable Windows zip
+        shell: pwsh
+        run: Compress-Archive -Path dist\tubevault\* -DestinationPath "dist\TubeVault-windows-${{ steps.version.outputs.version }}-portable.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: |
+            dist/TubeVault-Setup-*.exe
+            dist/TubeVault-windows-*-portable.zip
+
+  build-unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            platform: macos
+          - os: ubuntu-latest
+            platform: linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - name: Determine version
+        id: version
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$TAG" =~ ^v(.+)$ ]]; then
+            echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=0.1.0" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build executables with PyInstaller
+        run: uv run pyinstaller --noconfirm --clean packaging/tubevault.spec
+      - name: Package archive
+        run: |
+          mkdir -p out
+          tar -czf "out/TubeVault-${{ matrix.platform }}-${{ steps.version.outputs.version }}.tar.gz" -C dist tubevault
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}-release
+          path: out/*.tar.gz
+
+  release:
+    needs: [build-windows, build-unix]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*

@@ -1,0 +1,52 @@
+Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'av.mp4':
+  Metadata:
+    major_brand     : isom
+    minor_version   : 512
+    compatible_brands: isomiso2avc1mp41
+    encoder         : Lavf62.3.100
+  Duration: 00:00:12.00, start: 0.000000, bitrate: 302 kb/s
+  Stream #0:0[0x1](und): Video: h264 (High 4:4:4 Predictive) (avc1 / 0x31637661), yuv444p(progressive), 320x240 [SAR 1:1 DAR 4:3], 198 kb/s, 25 fps, 25 tbr, 12800 tbn (default)
+    Metadata:
+      handler_name    : VideoHandler
+      vendor_id       : [0][0][0][0]
+      encoder         : Lavc62.11.100 libx264
+  Stream #0:1[0x2](und): Audio: aac (LC) (mp4a / 0x6134706D), 44100 Hz, mono, fltp, 96 kb/s (default)
+    Metadata:
+      handler_name    : SoundHandler
+      vendor_id       : [0][0][0][0]
+[aost#0:1 @ 0x5581d8f6c380] Multiple -codec/-c/-acodec/-vcodec/-scodec/-dcodec options specified for stream 1, only the last option '-codec:a:0 aac' will be used.
+Stream mapping:
+  Stream #0:0 -> #0:0 (copy)
+  Stream #0:1 -> #0:1 (aac (native) -> aac (native))
+Output #0, matroska, to '/tmp/n.mkv':
+  Metadata:
+    major_brand     : isom
+    minor_version   : 512
+    compatible_brands: isomiso2avc1mp41
+    encoder         : Lavf62.3.100
+  Stream #0:0(und): Video: h264 (High 4:4:4 Predictive) (avc1 / 0x31637661), yuv444p(progressive), 320x240 [SAR 1:1 DAR 4:3], q=2-31, 198 kb/s, 25 fps, 25 tbr, 1k tbn (default)
+    Metadata:
+      handler_name    : VideoHandler
+      vendor_id       : [0][0][0][0]
+      encoder         : Lavc62.11.100 libx264
+  Stream #0:1(und): Audio: aac (LC) ([255][0][0][0] / 0x00FF), 48000 Hz, mono, fltp, 192 kb/s (default)
+    Metadata:
+      encoder         : Lavc62.11.100 aac
+      handler_name    : SoundHandler
+      vendor_id       : [0][0][0][0]
+[Parsed_loudnorm_0 @ 0x7f78b8001e80] 
+{
+	"input_i" : "-21.75",
+	"input_tp" : "-14.46",
+	"input_lra" : "0.00",
+	"input_thresh" : "-31.75",
+	"output_i" : "-22.96",
+	"output_tp" : "-15.67",
+	"output_lra" : "0.00",
+	"output_thresh" : "-32.96",
+	"normalization_type" : "linear",
+	"target_offset" : "-0.04"
+}
+[out#0/matroska @ 0x5581d8eca1c0] video:291KiB audio:200KiB subtitle:0KiB other streams:0KiB global headers:0KiB muxing overhead: 1.416070%
+frame=  300 fps=0.0 q=-1.0 Lsize=     497KiB time=00:00:11.92 bitrate= 341.8kbits/s speed=17.1x elapsed=0:00:00.69    
+[aac @ 0x5581d8f2cdc0] Qavg: 64738.980

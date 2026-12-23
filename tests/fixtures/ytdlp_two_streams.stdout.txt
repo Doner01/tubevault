@@ -1,0 +1,7 @@
+@@META@@{"id": "m", "title": "m", "ext": "mkv"}
+@@FMTS@@[{"format_id": "0", "height": 240}, {"format_id": "1"}]
+@@PROG@@{"status": "downloading", "downloaded_bytes": 834, "total_bytes_estimate": 2502.0, "speed": 0, "fragment_index": 0, "fragment_count": 3}|"0"
+@@PROG@@{"status": "finished", "downloaded_bytes": 301399, "total_bytes": 301399, "speed": 31728510.184875637}|"0"
+@@PROG@@{"status": "downloading", "downloaded_bytes": 764, "total_bytes_estimate": 3820.0, "speed": 0, "fragment_index": 0, "fragment_count": 5}|"1"
+@@PROG@@{"status": "finished", "downloaded_bytes": 148661, "total_bytes": 148661, "speed": 14933048.18450485}|"1"
+@@FILE@@"/tmp/o1/m.mkv"

@@ -1,0 +1,7 @@
+WARNING: [generic] Falling back on generic information extractor
+@@POST@@{"status": "started", "postprocessor": "Merger"}
+@@POST@@{"status": "finished", "postprocessor": "Merger"}
+@@POST@@{"status": "started", "postprocessor": "VideoRemuxer"}
+@@POST@@{"status": "finished", "postprocessor": "VideoRemuxer"}
+@@POST@@{"status": "started", "postprocessor": "MoveFiles"}
+@@POST@@{"status": "finished", "postprocessor": "MoveFiles"}

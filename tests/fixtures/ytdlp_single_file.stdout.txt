@@ -1,0 +1,5 @@
+@@META@@{"id": "av", "title": "av", "ext": "mp4"}
+@@FMTS@@[]
+@@PROG@@{"status": "downloading", "downloaded_bytes": 1024, "total_bytes": 453713}|"mp4"
+@@PROG@@{"status": "finished", "downloaded_bytes": 453713, "total_bytes": 453713, "speed": 147887026.01429904}|"mp4"
+@@FILE@@"/tmp/o2/av.mkv"
