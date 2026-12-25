@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QImage
 
 from tubevault.domain.models import ArchiveQuery, Job, JobFilter, JobState, Progress
@@ -27,6 +27,8 @@ from .tasks import Tasks
 REPAINT_MS = 250
 REFRESH_MS = 2000
 LINGER_MS = 3000
+THUMBNAIL_SIZE = QSize(288, 162)
+"""Twice the size a card shows, so a full-size picture is not kept for every job."""
 _OPEN = frozenset(JobState) - {JobState.COMPLETED, JobState.CANCELLED}
 
 
@@ -93,6 +95,8 @@ class QueueVM(QObject):
         order = sorted(fresh, key=lambda job_id: fresh[job_id].queue_pos)
         changed = [j for j, job in fresh.items() if self.jobs.get(j) != job]
         old_order, self.jobs, self.order = self.order, fresh, order
+        for job_id in self.thumbnails.keys() - fresh.keys():
+            del self.thumbnails[job_id]
         for job_id in changed:
             self._settle(job_id)
         if first or order != old_order:
@@ -144,6 +148,7 @@ class QueueVM(QObject):
         self.order.remove(job_id)
         self.pending.pop(job_id, None)
         self.progress.pop(job_id, None)
+        self.thumbnails.pop(job_id, None)
         self.reset.emit()
         self.status_changed.emit()
 
@@ -193,11 +198,17 @@ class QueueVM(QObject):
 
             def work() -> QImage | None:
                 path: Path | None = self._service.thumbnail(job_id)
-                return QImage(str(path)) if path else None
+                if path is None:
+                    return None
+                return QImage(str(path)).scaled(
+                    THUMBNAIL_SIZE,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
 
             def done(image: QImage | None) -> None:
-                self.thumbnails[job_id] = image
                 if job_id in self.jobs:
+                    self.thumbnails[job_id] = image
                     self.changed.emit(job_id)
 
             self._tasks.run(work, done, lambda _: None)
@@ -216,6 +227,8 @@ class HealthVM(QObject):
         self._service, self._tasks = service, tasks
         self.health: SystemHealth | None = None
         self.disk: DiskStatus | None = None
+        self.updating = False
+        self._asking_disk = False
         self._timer = QTimer(self, interval=5000, timeout=self.refresh_disk)
         self._timer.start()
 
@@ -231,7 +244,36 @@ class HealthVM(QObject):
         self._tasks.run(self._service.check_health, self.set_health)
 
     def refresh_disk(self) -> None:
-        self._tasks.run(self._service.disk_status, self.set_disk)
+        if self._asking_disk:
+            return  # a slow disk must not fill the pool with the same question
+        self._asking_disk = True
+
+        def done(status: DiskStatus) -> None:
+            self._asking_disk = False
+            self.set_disk(status)
+
+        def failed(exc: Exception) -> None:
+            self._asking_disk = False
+            self._tasks.report(exc)
+
+        self._tasks.run(self._service.disk_status, done, failed)
+
+    def update_ytdlp(self) -> None:
+        """One update at a time, however often it is asked for."""
+        if self.updating:
+            return
+        self.updating = True
+        self.changed.emit()
+
+        def finished(problem: Exception | None = None) -> None:
+            self.updating = False
+            self.changed.emit()
+            if problem is None:
+                self.check()
+            else:
+                self._tasks.report(problem)
+
+        self._tasks.run(self._service.update_ytdlp, lambda _: finished(), finished)
 
     def set_health(self, health: SystemHealth) -> None:
         self.health, self.disk = health, health.disk
@@ -307,6 +349,10 @@ class AddBarVM(QObject):
     @property
     def terms_accepted(self) -> bool:
         return self._service.settings.tos_acknowledged_at is not None
+
+    @property
+    def ytdlp_ok(self) -> bool:
+        return self._health.ytdlp_ok
 
     @property
     def blocked_reason(self) -> str:

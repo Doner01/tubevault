@@ -654,7 +654,7 @@ class Service:
 
     def acknowledge_terms(self) -> None:
         """Remember that the user has read the notice about YouTube's terms."""
-        self._change_settings(tos_acknowledged_at=self._runtime.now())
+        self.change_settings(tos_acknowledged_at=self._runtime.now())
 
     def add_own_channel(self, channel_id: str) -> bool:
         """Call only after the user confirmed controlling it. False if it was already there."""
@@ -662,10 +662,15 @@ class Service:
         known = self._settings().own_channel_ids
         if channel_id in known:
             return False
-        self._change_settings(own_channel_ids=(*known, channel_id))
+        self.change_settings(own_channel_ids=(*known, channel_id))
         return True
 
-    def _change_settings(self, **changes: object) -> None:
+    def change_settings(self, **changes: object) -> None:
+        """Change only the named settings, on top of what is on disk now.
+
+        Anything another process saved meanwhile is kept, which saving a whole Settings object
+        that was read earlier would not do. An invalid value is refused and nothing is saved.
+        """
         self._settings.reload(library_in_use=self._scheduler.has_active)
         values = self._settings().model_dump() | changes
         try:

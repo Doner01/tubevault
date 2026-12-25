@@ -17,7 +17,7 @@ from fakes.world import NOW, A, World
 from tubevault.domain.models import JobState, OutboxState
 from tubevault.gui.main_window import SETTINGS, MainWindow
 from tubevault.gui.tasks import Done, Tasks
-from tubevault.gui.theme import qss
+from tubevault.gui.theme import apply
 
 KEY = "sk-gui-secret-12345"
 
@@ -43,7 +43,7 @@ def _pump() -> None:
 def _open(world: World, qtbot: QtBot) -> MainWindow:
     app = QApplication.instance()
     assert isinstance(app, QApplication)
-    app.setStyleSheet(qss())
+    apply(app)
     window = MainWindow(world.service, InlineTasks())
     qtbot.addWidget(window)
     window.resize(1280, 800)

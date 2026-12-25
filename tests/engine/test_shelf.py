@@ -9,6 +9,7 @@ import pytest
 from fakes.world import A, B, World
 from tubevault.domain.models import VaultStatus
 from tubevault.engine.results import Refused
+from tubevault.infra.files import FileStore, sha256_file
 
 
 def test_check_marks_missing_and_restores_when_back(world: World) -> None:
@@ -27,6 +28,28 @@ def test_check_marks_missing_and_restores_when_back(world: World) -> None:
     media.write_bytes(saved)
     restored = world.service.check_item(missing)
     assert restored.missing_since is None
+
+
+def test_a_file_that_cannot_be_looked_at_is_marked_missing_and_the_log_says_why(
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    world.add_ready(A)
+    world.run()
+    [item] = world.items()
+
+    def unreadable(self: FileStore, _item: object) -> Path:
+        raise PermissionError("the drive is locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FileStore, "media_path", unreadable)
+        missing = world.service.check_item(item)
+        assert missing.missing_since == world.now
+        world.service.check_item(missing)
+    said = [r.getMessage() for r in caplog.records if r.name == "tubevault.engine.shelf"]
+    assert len(said) == 1, "once, when the mark is set"
+    assert item.id in said[0]
+    assert "the drive is locked" in said[0]
+    assert world.service.check_item(missing).missing_since is None
 
 
 def test_relocate_validates_location_contents_and_conflicts(
@@ -130,3 +153,48 @@ def test_remove_reports_delete_error(world: World, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(Path, "unlink", refuse)
     with pytest.raises(Refused, match="could not be deleted"):
         world.service.remove_item(item.id, delete_file=True)
+
+
+def test_an_entry_removed_meanwhile_is_refused_in_plain_words(world: World, tmp_path: Path) -> None:
+    world.add_ready(A)
+    world.run()
+    [item] = world.items()
+    media = world.service.media_path(item)
+    world.service.remove_item(item.id, delete_file=False)  # In another window, say.
+
+    for act in (
+        lambda: world.service.relocate_item(item.id, media),
+        lambda: world.service.remove_item(item.id, delete_file=True),
+        lambda: world.service.export_note(item.id),
+    ):
+        with pytest.raises(Refused, match="no longer in the archive"):
+            act()
+    assert media.is_file(), "nothing is deleted for an entry that is gone"
+
+
+def test_a_look_at_an_entry_removed_meanwhile_is_no_error(world: World) -> None:
+    world.add_ready(A)
+    world.run()
+    [listed] = world.items()  # What the archive page read a moment ago.
+    world.service.remove_item(listed.id, delete_file=True)
+
+    assert world.service.check_item(listed) == listed
+    assert world.items() == []
+
+
+def test_an_entry_removed_while_its_moved_file_is_read_is_refused(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.add_ready(A)
+    world.run()
+    [item] = world.items()
+    media = world.service.media_path(item)
+
+    def removed_meanwhile(path: Path) -> str:
+        world.service.remove_item(item.id, delete_file=False)
+        return sha256_file(path)
+
+    monkeypatch.setattr("tubevault.engine.shelf.sha256_file", removed_meanwhile)
+    with pytest.raises(Refused, match="no longer in the archive"):
+        world.service.relocate_item(item.id, media)
+    assert world.items() == []

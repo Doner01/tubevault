@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
-from pydantic import ValidationError
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QInputDialog,
+    QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
@@ -25,7 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from tubevault.domain.formats import PRESETS, VIDEO_CONTAINERS
-from tubevault.domain.settings import BinaryName, Settings, SimField
+from tubevault.domain.settings import BinaryName, SimField
 from tubevault.domain.sim import NEVER_SENT_NOTE, SIM_FIELDS, mapped_sim_fields
 from tubevault.engine.service import (
     BinaryHealth,
@@ -45,6 +46,12 @@ from ..tasks import Tasks
 from ..viewmodels import HealthVM
 
 PROGRAMS: tuple[BinaryName, ...] = ("yt-dlp", "ffmpeg", "ffprobe", "deno")
+
+
+def _heading(text: str) -> QLabel:
+    label = plain_label(text)
+    label.setProperty("heading", True)  # the style sheet shows it as the title of a section
+    return label
 
 
 class EngineRow(QFrame):
@@ -123,8 +130,9 @@ class SettingsPage(QWidget):
             field.setAccessibleName(label)
             form.addRow(label, field)
         layout.addLayout(form)
-        layout.addWidget(button(tr("Save settings"), "saveSettings", self.save))
-        layout.addWidget(plain_label(tr("My channels")))
+        save = button(tr("Save settings"), "saveSettings", self.save)
+        layout.addWidget(save, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(_heading(tr("My channels")))
         self.channels = QListWidget()
         self.channels.setObjectName("channelList")
         self.channels.setAccessibleName(tr("My channels"))
@@ -133,9 +141,11 @@ class SettingsPage(QWidget):
         row2 = QHBoxLayout()
         row2.addWidget(button(tr("Add channel"), "addChannel", self.add_channel))
         row2.addWidget(button(tr("Remove channel"), "removeChannel", self.remove_channel))
+        row2.addStretch(1)
         layout.addLayout(row2)
         self._build_sim_section(layout)
         scroll = QScrollArea()
+        scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # it shows no focus ring; its fields do
         scroll.setWidgetResizable(True)
         scroll.setWidget(body)
         QVBoxLayout(self).addWidget(scroll)
@@ -143,7 +153,7 @@ class SettingsPage(QWidget):
         self.load()
 
     def _build_sim_section(self, layout: QVBoxLayout) -> None:
-        layout.addWidget(plain_label(tr("Sim hook")))
+        layout.addWidget(_heading(tr("Sim hook")))
         self.sim_enabled = QCheckBox(tr("Send completed archive notifications to Sim"))
         self.sim_enabled.setObjectName("simEnabled")
         self.sim_enabled.setAccessibleName(self.sim_enabled.text())
@@ -215,7 +225,7 @@ class SettingsPage(QWidget):
         test_row.addWidget(self.sim_test_result, 1)
         layout.addLayout(test_row)
 
-        layout.addWidget(plain_label(tr("Sim deliveries")))
+        layout.addWidget(_heading(tr("Sim deliveries")))
         self.sim_outbox = QListWidget()
         self.sim_outbox.setObjectName("simOutbox")
         self.sim_outbox.setAccessibleName(tr("Sim deliveries"))
@@ -233,7 +243,7 @@ class SettingsPage(QWidget):
 
     def load(self) -> None:
         settings = self._service.settings
-        self.library.setText(str(settings.library_dir))
+        self._show_library()
         for box, value in (
             (self.format, settings.default_format.value),
             (self.container, settings.default_container.value),
@@ -242,8 +252,7 @@ class SettingsPage(QWidget):
             box.setCurrentIndex(box.findData(value))
         self.concurrent.setValue(settings.max_concurrent)
         self.reserve.setValue(settings.disk_reserve_gb)
-        self.channels.clear()
-        self.channels.addItems(list(settings.own_channel_ids))
+        self._show_channels()
         self.sim_enabled.setChecked(settings.sim.enabled)
         self.sim_workflow_id.setText(settings.sim.workflow_id)
         for field in SIM_FIELDS:
@@ -260,6 +269,13 @@ class SettingsPage(QWidget):
         self._update_fields_preview()
         self.refresh_sim_key()
         self.refresh_outbox()
+
+    def _show_library(self) -> None:
+        self.library.setText(str(self._service.settings.library_dir))
+
+    def _show_channels(self) -> None:
+        self.channels.clear()
+        self.channels.addItems(list(self._service.settings.own_channel_ids))
 
     def _sim_input_map(self) -> dict[SimField, str | None]:
         result: dict[SimField, str | None] = {}
@@ -375,26 +391,25 @@ class SettingsPage(QWidget):
         )
 
     def show_health(self) -> None:
+        if update := self.rows["yt-dlp"].update_button:
+            update.setEnabled(not self._health.updating)
         if self._health.health is not None:
             for name, row in self.rows.items():
                 row.show_health(self._health.health.program(name))
 
-    def _change(self, **changes: object) -> None:
-        values = self._service.settings.model_dump() | changes
-        try:
-            settings = Settings.model_validate(values)
-        except ValidationError as exc:
-            self._tasks.error.emit(tr("That value is not valid: {}").format(exc.errors()[0]["msg"]))
-            return
+    def _change(self, show: Callable[[], None], **changes: object) -> None:
+        """The engine checks and saves, on top of what is on disk now. show() then refreshes
+        only what was changed, so that fields the user has not saved yet keep what they hold."""
 
         def done(_: object) -> None:
-            self.load()
+            show()
             self.saved.emit()
 
-        self._tasks.run(lambda: self._service.save_settings(settings), done)
+        self._tasks.run(lambda: self._service.change_settings(**changes), done)
 
     def save(self) -> None:
         self._change(
+            self.load,
             default_format=self.format.currentData(),
             default_container=self.container.currentData(),
             loudness_preset=self.loudness.currentData(),
@@ -410,19 +425,19 @@ class SettingsPage(QWidget):
     def choose_library(self) -> None:
         start = str(self._service.settings.library_dir)
         if chosen := QFileDialog.getExistingDirectory(self, tr("Library folder"), start):
-            self._change(library_dir=Path(chosen))
+            self._change(self._show_library, library_dir=Path(chosen))
 
     def choose_program(self, name: BinaryName) -> None:
         chosen, _ = QFileDialog.getOpenFileName(self, tr("Choose {}").format(name))
         if chosen:
             paths = {**self._service.settings.binary_paths, name: Path(chosen)}
-            self._change(binary_paths=paths)
+            self._change(self.show_health, binary_paths=paths)
 
     def how_to(self, name: str) -> None:
         QMessageBox.information(self, tr("How to install"), present.install_help(name))
 
     def update_ytdlp(self) -> None:
-        self._tasks.run(self._service.update_ytdlp, lambda _: self._health.check())
+        self._health.update_ytdlp()
 
     def add_channel(self) -> None:
         text, ok = QInputDialog.getText(self, tr("Add channel"), tr("Channel ID (starts with UC)"))
@@ -430,7 +445,7 @@ class SettingsPage(QWidget):
         question = tr("Do you control the channel {}?").format(channel)
         if ok and channel and self.confirm(self, tr("Add channel"), question):
             def done(_: object) -> None:
-                self.load()
+                self._show_channels()
 
             self._tasks.run(lambda: self._service.add_own_channel(channel), done)
 
@@ -438,4 +453,4 @@ class SettingsPage(QWidget):
         item = self.channels.currentItem()
         if item is not None:
             kept = [c for c in self._service.settings.own_channel_ids if c != item.text()]
-            self._change(own_channel_ids=tuple(kept))
+            self._change(self._show_channels, own_channel_ids=tuple(kept))

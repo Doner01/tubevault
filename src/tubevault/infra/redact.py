@@ -8,7 +8,9 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
 
-_KEY_HEADER: Final = re.compile(r"(x-api-key[\"']?\s*[:=,]\s*)([\"']?)[^\s\"',}]+", re.IGNORECASE)
+_KEY_HEADER: Final = re.compile(
+    r"(x-api-key[\"']?\s*[:=,]\s*)((?:b(?=[\"']))?[\"']?)[^\s\"',}]+", re.IGNORECASE
+)
 _HIDDEN: Final = "[redacted]"
 
 

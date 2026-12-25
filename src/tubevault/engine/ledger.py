@@ -60,7 +60,19 @@ class Ledger:
         )
 
     def pause(self, job_id: str) -> Job:
-        return self.move(job_id, JobState.PAUSED, code="PAUSED", message="Paused")
+        """A pause the user asked for. One the app makes itself keeps its reason on the job.
+
+        A problem noted earlier, while waiting to retry or for disk space, is cleared here:
+        on a paused job it would read as the reason for the pause.
+        """
+        return self.move(
+            job_id,
+            JobState.PAUSED,
+            code="PAUSED",
+            message="Paused",
+            error_code=None,
+            error_detail=None,
+        )
 
     def delete_staging(self, job_id: str) -> None:
         """A folder that cannot be deleted is left for the clean-up at a later start."""

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QMainWindow, QStackedWidget, QVBoxLayout, QWidget
 
 from tubevault import APP_NAME
@@ -44,7 +44,7 @@ class MainWindow(QMainWindow):
         self.queue_page = QueuePage(service, tasks, self.queue_vm, self.health_vm)
         self.archive_page = ArchivePage(service, tasks)
         self.vault_page = VaultPage(service, tasks)
-        self.player_page = PlayerPage(service)
+        self.player_page = PlayerPage(service, tasks)
         self.settings_page = SettingsPage(service, tasks, self.health_vm)
         self.pages = QStackedWidget()
         for page in (self.queue_page, self.archive_page, self.vault_page,
@@ -65,7 +65,10 @@ class MainWindow(QMainWindow):
         column.addWidget(self.toast)
         row.addLayout(column, 1)
         self.setCentralWidget(central)
+        self.queue_timer = QTimer(self, interval=2000, timeout=self._take_queue)
+        self._taking_queue = False
         self._connect()
+        self.add_bar.url.setFocus()  # typing starts in the link field, not in the status bar
 
     def _connect(self) -> None:
         self.bridge.received.connect(self._on_event)
@@ -94,6 +97,29 @@ class MainWindow(QMainWindow):
         self.health_vm.check()
         self.library_vm.refresh()
 
+    def run_queue(self) -> None:
+        """Run the queue here. While another process runs it, ask again until that has ended."""
+        if not self.service.start():
+            self.queue_timer.start()
+
+    def _take_queue(self) -> None:
+        if self._taking_queue:
+            return
+        self._taking_queue = True
+
+        def done(started: bool) -> None:
+            self._taking_queue = False
+            if started:
+                self.queue_timer.stop()
+
+        def failed(exc: Exception) -> None:
+            # Asking again every two seconds would only repeat the same message.
+            self._taking_queue = False
+            self.queue_timer.stop()
+            self.tasks.report(exc)
+
+        self.tasks.run(self.service.start, done, failed)
+
     def show_page(self, index: int) -> None:
         self.pages.setCurrentIndex(index)
         if index == ARCHIVE:
@@ -120,15 +146,19 @@ class MainWindow(QMainWindow):
         self.status_bar.update_queue(self.queue_vm)
 
     def show_terms(self) -> None:
-        if TermsDialog(self).exec():
-            self.service.acknowledge_terms()
-            self.add_bar.update_state()
+        dialog = TermsDialog(self)
+        accepted = dialog.exec()
+        dialog.deleteLater()
+        if accepted:
+            self.tasks.run(self.service.acknowledge_terms, lambda _: self.add_bar.update_state())
 
     def open_batch(self, playlist_url: str) -> None:
         dialog = BatchDialog(
             self.service, self.tasks, self.add_bar.options(), self, playlist_url
         )
-        if dialog.exec():
+        accepted = dialog.exec()
+        dialog.deleteLater()
+        if accepted:
             self.add_bar.url.clear()
             self.queue_vm.refresh()
 
@@ -176,4 +206,6 @@ class MainWindow(QMainWindow):
         self.queue_vm.close()
         self.health_vm.close()
         self.player_page.player.stop()
+        for timer in self.findChildren(QTimer):
+            timer.stop()
         self.tasks.close()

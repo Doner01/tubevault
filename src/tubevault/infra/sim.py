@@ -15,6 +15,7 @@ import httpx
 
 SIM_BASE_URL: Final = "https://www.sim.ai"
 SIM_TIMEOUT_S: Final = 30.0
+MAX_RETRY_AFTER_S: Final = 24 * 60 * 60.0
 _REJECTION_MESSAGES: Final[dict[int, str]] = {
     400: "Sim rejected the request payload (HTTP 400). Check your input map and workflow fields.",
     401: "Sim rejected the API key (HTTP 401). Check your Sim API key.",
@@ -24,6 +25,9 @@ _REJECTION_MESSAGES: Final[dict[int, str]] = {
     413: "Sim rejected the request because the payload is too large (HTTP 413).",
     415: "Sim rejected the request content type (HTTP 415).",
 }
+_UNSENDABLE_KEY_MSG: Final = (
+    "The Sim API key has characters that cannot be sent. Save the Sim API key again."
+)
 
 
 class ExecuteOutcome(StrEnum):
@@ -103,6 +107,8 @@ class SimClient:
     ) -> ExecuteResult:
         """Start an asynchronous workflow run with a fixed X-Run-Id."""
         safe_workflow = _checked_workflow_id(workflow_id)
+        if not _sendable(api_key):
+            return ExecuteResult(ExecuteOutcome.REJECTED, message=_UNSENDABLE_KEY_MSG)
         request = self._client.build_request(
             "POST",
             f"{SIM_BASE_URL}/api/v2/workflows/{safe_workflow}/execute",
@@ -130,6 +136,8 @@ class SimClient:
         """Read the current state of an existing workflow run."""
         safe_workflow = _checked_workflow_id(workflow_id)
         quoted_run = quote(run_id, safe="")
+        if not _sendable(api_key):
+            return PollResult(PollOutcome.REJECTED, message=_UNSENDABLE_KEY_MSG)
         request = self._client.build_request(
             "GET",
             f"{SIM_BASE_URL}/api/v2/workflows/{safe_workflow}/runs/{quoted_run}",
@@ -149,6 +157,8 @@ class SimClient:
     def test_connection(self, workflow_id: str, *, api_key: str) -> ConnectionResult:
         """Read-only check against the workflow runs list. Never executes the workflow."""
         safe_workflow = _checked_workflow_id(workflow_id)
+        if not _sendable(api_key):
+            return ConnectionResult(False, None, _UNSENDABLE_KEY_MSG)
         request = self._client.build_request(
             "GET",
             f"{SIM_BASE_URL}/api/v2/workflows/{safe_workflow}/runs",
@@ -231,6 +241,11 @@ def _checked_workflow_id(workflow_id: str) -> str:
     return workflow_id
 
 
+def _sendable(api_key: str) -> bool:
+    """A header value is printable ASCII. httpx raises UnicodeEncodeError for anything else."""
+    return api_key.isascii() and api_key.isprintable()
+
+
 def _json_dict(response: httpx.Response) -> dict[str, Any] | None:
     try:
         body = response.json()
@@ -307,7 +322,7 @@ def _retry_after(response: httpx.Response, now: datetime) -> float | None:
         return None
     text = raw.strip()
     try:
-        return max(0.0, float(text))
+        return min(max(0.0, float(text)), MAX_RETRY_AFTER_S)
     except ValueError:
         pass
     try:
@@ -316,7 +331,7 @@ def _retry_after(response: httpx.Response, now: datetime) -> float | None:
         return None
     if target.tzinfo is None:
         target = target.replace(tzinfo=UTC)
-    return max(0.0, (target - now).total_seconds())
+    return min(max(0.0, (target - now).total_seconds()), MAX_RETRY_AFTER_S)
 
 
 def _http_message(status: int) -> str:

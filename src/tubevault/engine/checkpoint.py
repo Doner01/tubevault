@@ -6,6 +6,7 @@ normalized twice.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Final
 
@@ -14,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from tubevault.domain.models import Loudness
 from tubevault.infra.files import write_atomic
 
+_log = logging.getLogger(__name__)
 _NAME: Final = "checkpoint.json"
 
 
@@ -47,5 +49,9 @@ def load(staging: Path) -> Checkpoint | None:
     """Return None if there is none, or it cannot be trusted."""
     try:
         return Checkpoint.model_validate_json((staging / _NAME).read_bytes())
-    except (FileNotFoundError, NotADirectoryError, ValidationError):
+    except (FileNotFoundError, NotADirectoryError):
+        return None  # Nothing was finished yet, which is how every job starts.
+    except ValidationError as exc:
+        # A damaged file proves nothing, so the job does its steps again instead of failing.
+        _log.warning("the checkpoint in %s is damaged and was ignored: %s", staging, exc)
         return None

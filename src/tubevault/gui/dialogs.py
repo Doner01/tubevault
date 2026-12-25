@@ -136,6 +136,7 @@ class BatchDialog(QDialog):
         self.links.setTabChangesFocus(True)
         self.checked = QListWidget()
         self.checked.setObjectName("batchResults")
+        self.checked.setAccessibleName(tr("Checked links"))
         paste_layout.addWidget(self.links)
         paste_layout.addWidget(self.checked)
         self.links.textChanged.connect(self._check)
@@ -156,6 +157,7 @@ class BatchDialog(QDialog):
         playlist_layout.addWidget(self.note)
         self.entries = QListWidget()
         self.entries.setObjectName("playlistEntries")
+        self.entries.setAccessibleName(tr("Videos in the playlist"))
         self.entries.itemChanged.connect(lambda _: self._update_add())
         playlist_layout.addWidget(self.entries)
         self.tabs.addTab(playlist, tr("Playlist"))
@@ -180,6 +182,8 @@ class BatchDialog(QDialog):
         self._update_add()
 
     def load_playlist(self) -> None:
+        if not self.load_button.isEnabled():
+            return  # Enter in the field while the first load is still running
         url = self.url.text().strip()
         self.load_button.setEnabled(False)
         self.entries.clear()
@@ -254,6 +258,7 @@ class LogDrawer(QDockWidget):
         self._follower: LogFollower | None = None
         self._job_id = ""
         self._reading = False
+        self._told = False
         body = QWidget()
         layout = QVBoxLayout(body)
         self.text = QPlainTextEdit()
@@ -279,13 +284,20 @@ class LogDrawer(QDockWidget):
     def show_job(self, job_id: str) -> None:
         self._return_to = QApplication.focusWidget()
         self._job_id = job_id
-        self._follower = self._service.follow_log(job_id)
+        self._follower = None
         self._reading = False
+        self._told = False
         self.text.clear()
         self.show()
         self.text.setFocus()
-        self._timer.start()
-        self.poll()
+
+        def ready(follower: LogFollower) -> None:
+            if job_id == self._job_id and self.isVisible():
+                self._follower = follower
+                self._timer.start()
+                self.poll()
+
+        self._tasks.run(lambda: self._service.follow_log(job_id), ready)
 
     def dismiss(self) -> None:
         """Close and give the keyboard back to where it was."""
@@ -309,7 +321,15 @@ class LogDrawer(QDockWidget):
             if lines:
                 self.text.appendPlainText("\n".join(lines[-2000:]))
 
-        self._tasks.run(follower.read, done)
+        def failed(exc: Exception) -> None:
+            if follower is not self._follower:
+                return
+            self._reading = False  # the next poll tries again, for example once the file is free
+            if not self._told:
+                self._told = True  # said once, not twice a second
+                self._tasks.report(exc)
+
+        self._tasks.run(follower.read, done, failed)
 
     def copy(self) -> None:
         QGuiApplication.clipboard().setText(self.text.toPlainText())

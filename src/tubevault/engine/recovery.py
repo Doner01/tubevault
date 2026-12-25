@@ -112,7 +112,13 @@ class Recovery:
             return False
         try:
             self._archiver.commit(job, target, done)
-        except DuplicateArchiveItem:
+        except DuplicateArchiveItem as exc:
+            # The archive already has this video in this form, or this path. Nothing is
+            # recorded twice and no library file is deleted here: the job is queued again and
+            # then ends as a duplicate, which tells the user to open the existing entry.
+            _log.warning(
+                "job %s was not recorded for %s, which stays where it is: %s", job.id, target, exc
+            )
             return False
         self._ledger.announce(job.id)
         return True

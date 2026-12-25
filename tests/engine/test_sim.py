@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +13,7 @@ import httpx
 import pytest
 
 from fakes.tools import metadata
-from fakes.world import A, World
+from fakes.world import A, B, World
 from tubevault.domain.models import JobState, OutboxEntry, OutboxState
 from tubevault.domain.settings import DEFAULT_SIM_WORKFLOW_ID
 from tubevault.engine.archiver import Archiver
@@ -515,5 +516,114 @@ def test_missing_api_key_holds_outbox_without_burning_attempts(tmp_path: Path) -
         assert entry.attempts == 0
         assert "not set" in (entry.last_error or "")
         assert sim.requests == []
+    finally:
+        world.close()
+
+
+# Anything else that goes wrong while talking to Sim
+
+
+def test_an_unexpected_error_while_sending_is_retried_once_with_the_same_run_id(
+    tmp_path: Path,
+) -> None:
+    world, sim = _sim_world(tmp_path, [RuntimeError("a bug"), httpx.Response(202)])
+    try:
+        _archive_one(world)
+        world.tick()
+        [waiting] = world.service.list_outbox()
+        assert waiting.state is OutboxState.PENDING, "left as sending, it is stuck until a restart"
+        assert waiting.attempts == 1
+        assert "RuntimeError" in (waiting.last_error or "")
+        world.tick()
+        assert len(sim.requests) == 1
+
+        world.advance(10)
+        world.tick()
+        [accepted] = world.service.list_outbox()
+        assert accepted.state is OutboxState.ACCEPTED
+        first, again = [request for request, _ in sim.requests]
+        assert first.headers["X-Run-Id"] == again.headers["X-Run-Id"] == accepted.run_id
+    finally:
+        world.close()
+
+
+def test_an_unexpected_error_while_sending_twice_becomes_uncertain(tmp_path: Path) -> None:
+    world, sim = _sim_world(tmp_path, [RuntimeError("a bug"), KeyError("another")])
+    try:
+        _archive_one(world)
+        world.tick()
+        world.advance(10)
+        world.tick()
+        [entry] = world.service.list_outbox()
+        assert entry.state is OutboxState.UNCERTAIN
+        assert entry.attempts == 2
+        assert "KeyError" in (entry.last_error or "")
+        assert "Check Sim before sending again" in (entry.last_error or "")
+        world.advance(3600)
+        world.tick()
+        assert len(sim.requests) == 2
+    finally:
+        world.close()
+
+
+def test_an_unexpected_error_while_polling_waits_instead_of_asking_on_every_tick(
+    tmp_path: Path,
+) -> None:
+    steps = [
+        httpx.Response(202),
+        RuntimeError("a bug"),
+        httpx.Response(200, json={"status": "completed"}),
+    ]
+    world, sim = _sim_world(tmp_path, steps)
+    try:
+        _archive_one(world)
+        world.tick()
+        world.advance(10)
+        world.tick()
+        [entry] = world.service.list_outbox()
+        assert entry.state is OutboxState.ACCEPTED
+        assert "RuntimeError" in (entry.last_error or "")
+        assert entry.next_attempt_at == world.now + timedelta(seconds=20)
+        world.advance(19)
+        world.tick()
+        assert len(sim.requests) == 2
+
+        world.advance(1)
+        world.tick()
+        [done] = world.service.list_outbox()
+        assert done.state is OutboxState.COMPLETED
+    finally:
+        world.close()
+
+
+def test_an_unexpected_error_while_looking_for_a_claimed_run_becomes_uncertain(
+    tmp_path: Path,
+) -> None:
+    steps = [httpx.Response(409, json={"code": "RUN_ID_CONFLICT"}), RuntimeError("a bug")]
+    world, sim = _sim_world(tmp_path, steps)
+    try:
+        _archive_one(world)
+        world.tick()
+        [entry] = world.service.list_outbox()
+        assert entry.state is OutboxState.UNCERTAIN, "left as sending, it is stuck until a restart"
+        assert "RuntimeError" in (entry.last_error or "")
+        assert [request.method for request, _ in sim.requests] == ["POST", "GET"]
+    finally:
+        world.close()
+
+
+def test_one_entry_that_cannot_be_sent_does_not_hold_back_the_next(tmp_path: Path) -> None:
+    world, sim = _sim_world(tmp_path, [RuntimeError("a bug"), httpx.Response(202)])
+    try:
+        world.configure(max_concurrent=2, job_gap_seconds=0)
+        jobs = [world.add_ready(video) for video in (A, B)]
+        world.tick()
+        assert [world.state(job) for job in jobs] == [JobState.COMPLETED] * 2
+        world.tick()
+        assert sorted(entry.state for entry in world.service.list_outbox()) == [
+            OutboxState.ACCEPTED,
+            OutboxState.PENDING,
+        ]
+        assert len(sim.requests) == 2
     finally:
         world.close()

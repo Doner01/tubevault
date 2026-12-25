@@ -30,13 +30,14 @@ from PySide6.QtWidgets import (
 from tubevault.domain.models import JobState
 
 from . import present
-from .common import ElidedLabel, button, plain_label, set_tone
+from .common import ElidedLabel, plain_label, set_tone
 from .i18n import tr
 from .viewmodels import QueueVM
 
 MIME = "application/x-tubevault-job"
 Action = Callable[[str, str], None]
 """(action, job_id)"""
+_ENDED = frozenset({JobState.COMPLETED, JobState.FAILED, JobState.CANCELLED})
 
 
 class JobCard(QFrame):
@@ -63,6 +64,10 @@ class JobCard(QFrame):
         self.progress.setObjectName("progress")
         self.progress.setTextVisible(False)
         self.progress.setAccessibleName(tr("Download progress"))
+        # A job that has ended shows no bar. Its place stays, so the other lines do not move.
+        policy = self.progress.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        self.progress.setSizePolicy(policy)
         self.pause_button = self._tool("pauseButton", "pause")
         self.cancel_button = self._tool("cancelButton", "cancel")
         self.log_button = self._tool("logButton", "log")
@@ -147,6 +152,7 @@ class JobCard(QFrame):
         else:
             self.progress.setRange(0, 100)
             self.progress.setValue(int(percent or 0))
+        self.progress.setVisible(job.state not in _ENDED)
 
         waiting = self._vm.pending.get(job.id)
         line_text = present.stage_line(job, datetime.now(UTC))
@@ -175,10 +181,16 @@ class JobCard(QFrame):
             if widget := item.widget():
                 widget.hide()
                 widget.deleteLater()
+        # The same kind of button as its neighbours, and Tab reaches it in reading order:
+        # straight after the card itself, so before Pause, Cancel and Log.
+        previous: QWidget = self
         for action, text in extras:
-            self._extra_box.addWidget(
-                button(text, f"{action}Button", lambda a=action: self._trigger(a))
-            )
+            tool = self._tool(f"{action}Button", action)
+            tool.setText(text)
+            tool.setAccessibleName(text)
+            self._extra_box.addWidget(tool)
+            QWidget.setTabOrder(previous, tool)
+            previous = tool
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         keys = {Qt.Key.Key_P: self.pause_button, Qt.Key.Key_Delete: self.cancel_button,
@@ -248,6 +260,10 @@ class JobList(QWidget):
         self._bar.setPageStep(height)
         self._bar.setSingleStep(self.row_height // 3)
         self._bar.setRange(0, max(0, len(order) * self.row_height - height))
+        if self._bar.isHidden() == (self._bar.maximum() > 0):
+            # Shown only when there is more than fits; the cards take the freed width.
+            self._bar.setVisible(self._bar.maximum() > 0)
+            self.layout().activate()
         top = self._bar.value() // self.row_height
         used: set[int] = set()
         for row in range(top, min(top + len(self.cards), len(order))):

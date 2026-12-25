@@ -1,10 +1,12 @@
 ; Inno Setup script to build TubeVault-Setup.exe for Windows 10/11 (x64).
 ; Build locally with:
 ;   winget install JRSoftware.InnoSetup
-;   iscc /DAppVersion=0.1.0 packaging\tubevault.iss
+;   uv run pyinstaller --noconfirm --clean packaging/tubevault.spec
+;   iscc /DAppVersion=X.Y.Z packaging\tubevault.iss
+; The version is the one in pyproject.toml. There is no default, so a stale one can't be shipped.
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #error Pass the version: iscc /DAppVersion=X.Y.Z packaging\tubevault.iss
 #endif
 
 #define AppName "TubeVault"
@@ -33,6 +35,12 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[InstallDelete]
+; An upgrade must not leave libraries of the previous version beside the new ones.
+; Only the program's own folder is removed. The library, the settings and the database are
+; not in {app}, and there is no [UninstallDelete], so installing and uninstalling keep them.
+Type: filesandordirs; Name: "{app}\_internal"
 
 [Files]
 Source: "..\dist\tubevault\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

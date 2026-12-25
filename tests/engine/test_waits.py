@@ -639,3 +639,37 @@ def test_a_missing_output_file_is_an_error(world: World) -> None:
     world.run()
     assert problem(world, job) == (JobState.FAILED, ErrorCode.UNKNOWN)
     assert world.media() == []
+
+
+def _paused_by_the_user(world: World, job: Job) -> None:
+    """A code on a paused job says the app paused it, as for a full disk. This one has none."""
+    world.service.pause(job.id)
+    paused = world.job(job)
+    assert (paused.state, paused.error_code, paused.error_detail) == (JobState.PAUSED, None, None)
+
+
+def test_a_retry_wait_paused_by_the_user_no_longer_carries_the_old_error(world: World) -> None:
+    job = world.add_ready()
+    world.tools.fail("download", RESET)
+    world.tick()
+    assert problem(world, job) == (JobState.RETRY_WAIT, ErrorCode.NETWORK)
+    _paused_by_the_user(world, job)
+    world.service.resume(job.id)
+    world.run()
+    assert problem(world, job) == (JobState.COMPLETED, None)
+
+
+def test_a_download_waiting_for_space_paused_by_the_user_no_longer_says_so(world: World) -> None:
+    job = world.add_ready()
+    world.free = 5 * GB + 200_000_000
+    world.advance(10)
+    world.run()
+    assert problem(world, job) == (JobState.QUEUED, ErrorCode.DISK_LOW)
+    _paused_by_the_user(world, job)
+    world.advance(10)
+    world.run()
+    assert problem(world, job) == (JobState.PAUSED, None), "a paused job is not looked at"
+    world.free = 500 * GB
+    world.service.resume(job.id)
+    world.run()
+    assert problem(world, job) == (JobState.COMPLETED, None)

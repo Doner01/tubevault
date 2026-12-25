@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -99,6 +100,28 @@ def test_a_move_never_overwrites(files: FileStore) -> None:
     with pytest.raises(FileExistsError):
         files.move_into_place(source, target)
     assert (source.read_text(), target.read_text()) == ("new", "old")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows has a rename that refuses")
+def test_a_move_never_overwrites_a_file_that_appears_meanwhile(
+    files: FileStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two jobs for one video can pick the same name before either has moved its file."""
+    source, target = files.library / "a", files.library / "b"
+    source.write_text("new")
+    target.write_text("old")
+    monkeypatch.setattr(Path, "exists", lambda _self: False)
+    with pytest.raises(FileExistsError):
+        files.move_into_place(source, target)
+    assert (source.read_text(), target.read_text()) == ("new", "old")
+
+
+def test_the_path_limit_counts_what_windows_counts(files: FileStore, make_job: MakeJob) -> None:
+    """Section 5.4: under 240 characters. Windows counts an emoji as two."""
+    job = make_job(title="t" * 400, channel="\U0001f600" * 20)
+    path = files.choose_media_path(job, "mkv", is_taken=nothing_taken, other_versions=False)
+    assert len(str(path).encode("utf-16-le")) // 2 <= 239
+    assert len(str(path)) >= 200
 
 
 def test_nothing_outside_the_library_is_opened(

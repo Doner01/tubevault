@@ -55,17 +55,34 @@ class Archiver:
         self._outbox = outbox
         self._settings = settings
         self._export_lock = threading.Lock()
+        self._place_lock = threading.Lock()
 
     def move(self, job: Job, source: Path) -> Path:
         """Save the target path first, so a crash after the move can be repaired."""
         files = self._files()
-        target = files.choose_media_path(
-            job,
-            source.suffix.removeprefix("."),
-            is_taken=self._archive.path_taken,
-            other_versions=self._archive.has_video(job.video_id),
-        )
-        self._jobs.set_final_path(job.id, str(target))
+        # One job at a time: a name is only taken once its file is there, and two formats of
+        # one video that finish together would otherwise both pick the same free name.
+        with self._place_lock:
+            for last_name in (False, False, True):
+                target = files.choose_media_path(
+                    job,
+                    source.suffix.removeprefix("."),
+                    is_taken=self._archive.path_taken,
+                    other_versions=self._archive.has_video(job.video_id),
+                )
+                self._jobs.set_final_path(job.id, str(target))
+                try:
+                    self._move_patiently(files, source, target)
+                except FileExistsError:
+                    # Another program took the name since it was picked. That file is left
+                    # alone, and the next free name is used instead of failing the job.
+                    if last_name:
+                        raise
+                else:
+                    return target
+        raise AssertionError("the last name either works or raises")
+
+    def _move_patiently(self, files: FileStore, source: Path, target: Path) -> None:
         delays = iter(POLICIES[ErrorCode.PERMISSION].retry_delays_s)
         while True:
             try:
@@ -77,7 +94,7 @@ class Archiver:
                     raise
                 self._runtime.sleep(delay)
             else:
-                return target
+                return
 
     def commit(self, job: Job, target: Path, done: Checkpoint) -> ArchiveItem:
         """Record the item and complete the job in one transaction, then write the exports."""

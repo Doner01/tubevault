@@ -163,7 +163,15 @@ class ArchivePage(QWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setTabKeyNavigation(False)
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.table.setShowGrid(False)  # the style sheet draws the lines between rows
+        header = self.table.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.table.setColumnWidth(1, 180)  # room for a channel name; the user can drag it
+        for column in range(2, len(_HEADERS)):  # short, fixed wording that must not be cut off
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(34)  # Qt's rows are cramped
         self.stack = StateStack(self.table, tr("No saved videos found."), self.model.reload)
 
         self.actions_row = [
@@ -181,6 +189,7 @@ class ArchivePage(QWidget):
         actions = QHBoxLayout()
         for each in self.actions_row:
             actions.addWidget(each)
+        actions.addStretch(1)
         layout = QVBoxLayout(self)
         layout.addLayout(filters)
         layout.addWidget(self.stack, 1)
@@ -234,8 +243,10 @@ class ArchivePage(QWidget):
 
     def _open_folder(self) -> None:
         if item := self.current():
-            folder = self._service.media_path(item).parent
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+            self._tasks.run(
+                lambda: self._service.media_path(item).parent,
+                lambda folder: QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))),
+            )
 
     def _open_note(self) -> None:
         if item := self.current():

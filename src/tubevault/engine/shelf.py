@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from pathlib import Path
 
 from tubevault.domain.models import ArchiveItem, VaultStatus
 from tubevault.infra.files import FileStore, sha256_file
-from tubevault.infra.repositories import ArchiveRepository
+from tubevault.infra.repositories import ArchiveRepository, NotFound
 
 from .archiver import Archiver
 from .results import Refused
 from .runtime import Runtime
+
+_log = logging.getLogger(__name__)
+
+_GONE = "That entry is no longer in the archive."
 
 
 class Shelf:
@@ -29,18 +34,28 @@ class Shelf:
 
     def check(self, item: ArchiveItem) -> ArchiveItem:
         """Note whether the media file is still there."""
+        problem: OSError | None = None
         try:
             present = self._files().media_path(item).is_file()
-        except OSError:
-            present = False
+        except OSError as exc:
+            # A file that can't be looked at, or lies outside the library, is shown as missing.
+            # Nothing is lost: the next check clears the mark once the file can be seen again.
+            present, problem = False, exc
         if present == (item.missing_since is None):
             return item
-        self._archive.set_missing(item.id, None if present else self._runtime.now())
-        return self._archive.get(item.id)
+        try:
+            self._archive.set_missing(item.id, None if present else self._runtime.now())
+            if problem is not None:  # Said once, when the mark is set, not at every look.
+                _log.warning("archive item %s is marked missing: %s", item.id, problem)
+            return self._archive.get(item.id)
+        except NotFound:
+            # Removed since it was listed, so there is nothing left to mark. This is a look at
+            # a list in the background, not something the user asked for: it is no error.
+            return item
 
     def relocate(self, item_id: str, chosen: Path) -> ArchiveItem:
         """Point an item at its moved file, which must be inside the library and unchanged."""
-        item = self._archive.get(item_id)
+        item = self._item(item_id)
         files = self._files()
         try:
             path = chosen.resolve(strict=True)
@@ -54,13 +69,16 @@ class Shelf:
             raise Refused("That is not the file that was saved. Its size or contents differ.")
         if rel_path != item.rel_path and self._archive.path_taken(rel_path):
             raise Refused("Another entry already uses that file.")
-        self._archive.set_location(item_id, rel_path)
+        try:
+            self._archive.set_location(item_id, rel_path)
+        except NotFound as exc:  # Removed while the file was being read.
+            raise Refused(_GONE) from exc
         self._rewrite_exports(item_id)
-        return self._archive.get(item_id)
+        return self._item(item_id)
 
     def remove(self, item_id: str, *, delete_file: bool) -> None:
         """Forget an item. The study note stays, because it may hold the user's own text."""
-        item = self._archive.get(item_id)
+        item = self._item(item_id)
         if delete_file:
             try:
                 self._files().media_path(item).unlink(missing_ok=True)
@@ -79,10 +97,17 @@ class Shelf:
         return path
 
     def export_note(self, item_id: str) -> ArchiveItem:
-        return self._archiver.write_note(self._archive.get(item_id))
+        return self._archiver.write_note(self._item(item_id))
 
     def note_problems(self) -> int:
         return len(self._archive.with_vault_status(VaultStatus.ERROR))
+
+    def _item(self, item_id: str) -> ArchiveItem:
+        """The entry may have been removed since the user last saw it."""
+        try:
+            return self._archive.get(item_id)
+        except NotFound as exc:
+            raise Refused(_GONE) from exc
 
     def _rewrite_exports(self, item_id: str) -> None:
         self.export_note(item_id)

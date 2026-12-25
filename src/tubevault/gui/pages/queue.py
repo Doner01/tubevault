@@ -33,6 +33,7 @@ class QueuePage(QWidget):
         self._service, self._tasks, self._vm, self._health = service, tasks, vm, health
         self.confirm: Ask = ask
         self.choose: Callable[[str, list[str]], str | None] = self._choose
+        self._busy: set[str] = set()
         self.banner = plain_label(name="queueBanner", wrap=True)
         self.list = JobList(vm, self.act)
         self.stack = StateStack(
@@ -85,7 +86,9 @@ class QueuePage(QWidget):
             self.settings_wanted.emit()
         elif action == "review":
             dialog = RightsDialog(job, self, self.confirm)
-            if dialog.exec() and dialog.choice:
+            accepted = dialog.exec()
+            dialog.deleteLater()
+            if accepted and dialog.choice:
                 basis, evidence = dialog.choice
                 channel = job.channel_id
 
@@ -94,15 +97,15 @@ class QueuePage(QWidget):
                         service.add_own_channel(channel)
                     service.set_rights(job_id, basis, evidence)
 
-                self._run(answer)
+                self._run(job_id, answer)
         elif action == "retry_now":
-            self._run(lambda: service.retry_now(job_id))
+            self._run(job_id, lambda: service.retry_now(job_id))
         elif action == "retry":
-            self._run(lambda: service.retry(job_id))
+            self._run(job_id, lambda: service.retry(job_id))
         elif action == "no_loudness":
-            self._run(lambda: service.retry(job_id, loudness_preset=LoudnessPreset.OFF))
+            self._run(job_id, lambda: service.retry(job_id, loudness_preset=LoudnessPreset.OFF))
         elif action == "update":
-            self._tasks.run(service.update_ytdlp, lambda _: self._health.check())
+            self._health.update_ytdlp()
         elif action == "quality":
             self._pick_quality(job_id)
 
@@ -122,11 +125,24 @@ class QueuePage(QWidget):
         )
         key = next((p.key for p in offered if p.label == picked), None)
         if key is not None:
-            self._run(lambda: self._service.retry(job_id, format_key=key))
+            self._run(job_id, lambda: self._service.retry(job_id, format_key=key))
 
     def _choose(self, label: str, items: list[str]) -> str | None:
         picked, ok = QInputDialog.getItem(self, tr("Choose quality"), label, items, 0, False)
         return picked if ok else None
 
-    def _run(self, work: Callable[[], object]) -> None:
-        self._tasks.run(work, lambda _: self._vm.refresh())
+    def _run(self, job_id: str, work: Callable[[], object]) -> None:
+        """A second click while the first is still on its way does nothing."""
+        if job_id in self._busy:
+            return
+        self._busy.add(job_id)
+
+        def done(_: object) -> None:
+            self._busy.discard(job_id)
+            self._vm.refresh()
+
+        def failed(exc: Exception) -> None:
+            self._busy.discard(job_id)
+            self._tasks.report(exc)
+
+        self._tasks.run(work, done, failed)

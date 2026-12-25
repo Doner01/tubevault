@@ -360,3 +360,22 @@ def test_the_queue_is_not_at_rest_while_ytdlp_is_replaced(world: World) -> None:
     assert world.service.standstill() is not None
     with world.service._scheduler.reserved():
         assert world.service.standstill() is None
+
+
+def test_changing_one_setting_keeps_what_another_process_saved_since(world: World) -> None:
+    other = second(world)
+    assert world.service.settings.own_channel_ids == ()
+    assert other.add_own_channel("UC" + "z" * 22)
+
+    world.service.change_settings(max_concurrent=3, job_gap_seconds=0)
+    for service in (world.service, second(world)):
+        settings = service.settings
+        assert settings.own_channel_ids == ("UC" + "z" * 22,), "a stale copy was saved over it"
+        assert (settings.max_concurrent, settings.job_gap_seconds) == (3, 0)
+        if service is not world.service:
+            service.close()
+
+    with pytest.raises(Refused, match="not valid"):
+        world.service.change_settings(max_concurrent=9)
+    assert world.service.settings.max_concurrent == 3
+    other.close()

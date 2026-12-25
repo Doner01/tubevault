@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final
@@ -9,6 +10,8 @@ from typing import Final
 import httpx
 
 from .files import write_atomic
+
+_log = logging.getLogger(__name__)
 
 HOST: Final = "i.ytimg.com"
 MAX_BYTES: Final = 2 * 1024 * 1024
@@ -32,6 +35,7 @@ def download(url: str) -> bytes | None:
                     return None
             return bytes(body)
     except httpx.HTTPError:
+        # A preview is decoration and being offline is normal, so the row keeps its placeholder.
         return None
 
 
@@ -51,6 +55,7 @@ class ThumbnailCache:
         try:
             self._folder.mkdir(parents=True, exist_ok=True)
             write_atomic(path, body)
-        except OSError:
+        except OSError as exc:
+            _log.warning("the preview of %s could not be saved: %s", video_id, exc)
             return None
         return path

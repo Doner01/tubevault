@@ -2,8 +2,15 @@ name: CI
 
 on:
   push:
+    # Tags are handled by release.yml, which calls this workflow before it builds anything.
+    branches: ["**"]
   pull_request:
   workflow_dispatch:
+  workflow_call:
+
+env:
+  # The interpreter that is tested is the one that is frozen into the release.
+  UV_PYTHON: "3.12"
 
 jobs:
   lint:
@@ -32,7 +39,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libdbus-1-3 libegl1 libfontconfig1 libgl1 libpulse0 libva-drm2 libxkbcommon0
-      - name: Non-GUI tests and coverage
+      - name: Non-GUI tests and coverage (80% overall)
         run: >
           uv run pytest
           --ignore=tests/gui
@@ -44,6 +51,12 @@ jobs:
           --cov=tubevault.cli
           --cov-report=term-missing
           --cov-fail-under=80
+      # SPEC section 12. These read the .coverage file that the step above wrote.
+      # One command per step: PowerShell does not stop at the first command that fails.
+      - name: Coverage of domain (90%)
+        run: uv run coverage report --include="*/tubevault/domain/*" --fail-under=90
+      - name: Coverage of engine (90%)
+        run: uv run coverage report --include="*/tubevault/engine/*" --fail-under=90
       - name: GUI tests (offscreen)
         run: uv run pytest tests/gui
 
@@ -60,18 +73,16 @@ jobs:
       - run: uv sync --locked
       - name: Build with PyInstaller
         run: uv run pyinstaller --noconfirm --clean packaging/tubevault.spec
-      - name: Smoke test frozen executable (POSIX)
-        if: runner.os != 'Windows'
+      # After the build, so that what is frozen does not depend on these packages.
+      - name: Install headless Qt libraries (Linux)
+        if: runner.os == 'Linux'
         run: |
-          ./dist/tubevault/tubevault --version
-          python3 -c 'import json, subprocess; r = subprocess.run(["./dist/tubevault/tubevault", "doctor", "--json"], capture_output=True, text=True); assert r.returncode in (0, 3, 6), r.stderr; d = json.loads(r.stdout); assert d["schema_version"] == 1 and "programs" in d'
-      - name: Smoke test frozen executable (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          .\dist\tubevault\tubevault.exe --version
-          uv run python -c 'import json, subprocess; r = subprocess.run([r".\dist\tubevault\tubevault.exe", "doctor", "--json"], capture_output=True, text=True); assert r.returncode in (0, 3, 6), r.stderr; d = json.loads(r.stdout); assert d["schema_version"] == 1 and "programs" in d'
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-3 libegl1 libfontconfig1 libgl1 libpulse0 libva-drm2 libxkbcommon0
+      - name: Smoke test tubevault and tubevault-gui
+        run: uv run python packaging/smoke_check.py dist/tubevault
       - uses: actions/upload-artifact@v4
         with:
           name: tubevault-${{ matrix.os }}
           path: dist/tubevault
+          if-no-files-found: error

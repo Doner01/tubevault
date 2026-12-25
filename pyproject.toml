@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "tubevault"
-version = "0.1.0"
+version = "0.1.1"
 description = "Local-first archiver for YouTube videos you are allowed to keep"
 readme = "README.md"
 requires-python = ">=3.12"

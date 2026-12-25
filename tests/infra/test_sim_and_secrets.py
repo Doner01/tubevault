@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from datetime import timedelta
 from email.utils import format_datetime
 from pathlib import Path
@@ -38,6 +40,7 @@ from tubevault.infra.secrets import (
     _is_secure_backend,
 )
 from tubevault.infra.sim import (
+    MAX_RETRY_AFTER_S,
     SIM_BASE_URL,
     ExecuteOutcome,
     PollOutcome,
@@ -319,3 +322,58 @@ def test_sim_client_poll_and_connection() -> None:
         assert seen[-1].method == "GET"
         assert str(seen[-1].url) == f"{SIM_BASE_URL}/api/v2/workflows/{WF}/runs?limit=1"
         assert seen[-1].headers["X-API-Key"] == KEY
+
+
+@pytest.mark.parametrize("key", ["sk-\u043a\u043b\u044e\u0447", "sk-one\r\nX-Other: two"])
+def test_sim_client_refuses_a_key_that_cannot_be_a_header(key: str) -> None:
+    """Such a key used to raise UnicodeEncodeError, which left the outbox entry in 'sending'."""
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"status": "running"})
+
+    http, client = _make_client(handler)
+    with http:
+        sent = client.execute(WF, "tubevault-1", {"input": {}}, api_key=key)
+        polled = client.get_run(WF, "tubevault-1", api_key=key)
+        conn = client.test_connection(WF, api_key=key)
+    assert (sent.outcome, polled.outcome, conn.ok) == (
+        ExecuteOutcome.REJECTED,
+        PollOutcome.REJECTED,
+        False,
+    )
+    for message in (sent.message, polled.message, conn.message):
+        assert message is not None
+        assert "API key" in message
+        assert key not in message
+    assert seen == []
+
+
+@pytest.mark.parametrize(
+    "header", ["inf", "1e400", "1e15", "99999999999", "Fri, 31 Dec 9999 23:59:59 GMT"]
+)
+def test_sim_client_keeps_retry_after_usable(header: str) -> None:
+    """The engine adds the delay to a date. An endless one raised OverflowError there."""
+    http, client = _make_client(lambda _req: httpx.Response(429, headers={"Retry-After": header}))
+    with http:
+        sent = client.execute(WF, "tubevault-1", {"input": {}}, api_key=KEY)
+        polled = client.get_run(WF, "tubevault-1", api_key=KEY)
+    for delay in (sent.retry_after_s, polled.retry_after_s):
+        assert delay == MAX_RETRY_AFTER_S
+        assert NOW + timedelta(seconds=execute_retry_delay_s(1, delay)) > NOW
+
+
+def test_the_keychain_library_is_loaded_only_when_a_key_is_needed() -> None:
+    code = (
+        "import sys; import tubevault.cli.main; from tubevault.infra.secrets import SecretStore; "
+        "store = SecretStore(env={'SIM_API_KEY': 'x'}); "
+        "print(store.get_sim_key(), 'keyring' in sys.modules, 'win32ctypes' in sys.modules); "
+        "from tubevault.infra import secrets; secrets._default_backend(); "
+        "print('keyring' in sys.modules)"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=120, check=False
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split() == ["x", "False", "False", "True"]

@@ -187,6 +187,59 @@ def test_stale_fields_are_cleared_when_a_job_stops(jobs: JobRepository, make_job
     assert (queued.stage, queued.progress) == (None, None)
 
 
+@pytest.mark.parametrize("asked", list(ControlRequest))
+def test_a_request_lasts_until_the_engine_has_followed_it(
+    jobs: JobRepository, make_job: MakeJob, asked: ControlRequest
+) -> None:
+    """Section 3: another process writes the request and the engine reads it 500 ms later.
+
+    A step the engine takes in between, such as starting the job, must not erase it.
+    """
+    job = jobs.add(make_job(rights_basis=CC, state=JobState.QUEUED))
+    jobs.request_control(job.id, asked)
+    started = move(jobs, job, JobState.RUNNING)
+    assert started.control_request is asked
+    assert jobs.with_control_request() == [started]
+    waiting = move(jobs, job, JobState.RETRY_WAIT, next_attempt_at=NOW)
+    again = move(jobs, job, JobState.QUEUED)
+    assert (waiting.control_request, again.control_request) == (asked, asked)
+    failed = move(jobs, job, JobState.RUNNING, JobState.FAILED)
+    assert failed.control_request is asked
+
+
+@pytest.mark.parametrize(
+    ("asked", "path", "left"),
+    [
+        (ControlRequest.PAUSE, [JobState.PAUSED], None),
+        (ControlRequest.PAUSE, [JobState.CANCELLED], None),
+        (ControlRequest.CANCEL, [JobState.CANCELLED], None),
+        (ControlRequest.CANCEL, [JobState.RUNNING, JobState.COMPLETED], None),
+        # A guard such as low disk space pauses a job that the user asked to cancel.
+        (ControlRequest.CANCEL, [JobState.PAUSED], ControlRequest.CANCEL),
+    ],
+)
+def test_a_request_ends_when_the_step_settles_it(
+    jobs: JobRepository,
+    make_job: MakeJob,
+    asked: ControlRequest,
+    path: list[JobState],
+    left: ControlRequest | None,
+) -> None:
+    job = jobs.add(make_job(rights_basis=CC, state=JobState.QUEUED))
+    jobs.request_control(job.id, asked)
+    assert move(jobs, job, *path).control_request is left
+
+
+@pytest.mark.parametrize("state", [JobState.PAUSED, JobState.FAILED])
+def test_resuming_or_retrying_drops_an_older_request(
+    jobs: JobRepository, make_job: MakeJob, state: JobState
+) -> None:
+    """Only the user takes a job out of these states, and that is the newer wish."""
+    job = jobs.add(make_job(rights_basis=CC, state=state))
+    jobs.request_control(job.id, ControlRequest.PAUSE)
+    assert move(jobs, job, JobState.QUEUED).control_request is None
+
+
 def test_details_can_be_filled_in(jobs: JobRepository, make_job: MakeJob) -> None:
     job = jobs.add(make_job())
     jobs.set_details(job.id, title="Example", duration_s=1830.0, metadata={"id": "x"})

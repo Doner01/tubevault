@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QUrl, Signal
@@ -66,11 +68,14 @@ class VaultPage(QWidget):
         row = QHBoxLayout()
         for each in (self.edit, self.one, self.all):
             row.addWidget(each)
+        row.addStretch(1)
         layout = QVBoxLayout(self)
         layout.addWidget(self.stack, 1)
         layout.addLayout(row)
         self.list.currentRowChanged.connect(lambda _: self._show())
         self._wanted = ""
+        self._note: Path | None = None
+        self._exporting = False
 
     def reload(self) -> None:
         self.stack.show_state(loading=True)
@@ -113,40 +118,65 @@ class VaultPage(QWidget):
 
     def _show(self) -> None:
         item = self.current()
-        path = self._service.note_path(item) if item else None
-        self.edit.setEnabled(path is not None)
-        self.one.setEnabled(item is not None)
-        if path is None:
-            self.preview.setPlainText(tr("There is no note to show.") if item else "")
+        self._note = None
+        self.edit.setEnabled(False)
+        self.one.setEnabled(item is not None and not self._exporting)
+        if item is None:
+            self.preview.setPlainText("")
             return
-        row = self.list.currentRow()
 
-        def done(text: str) -> None:
-            if self.list.currentRow() == row:
-                self.preview.show_note(text)
+        def work() -> tuple[Path, str] | None:
+            path = self._service.note_path(item)
+            return (path, path.read_text(encoding="utf-8", errors="replace")) if path else None
+
+        def done(found: tuple[Path, str] | None) -> None:
+            if self.current() is not item:
+                return
+            if found is None:
+                self.preview.setPlainText(tr("There is no note to show."))
+                return
+            self._note = found[0]
+            self.edit.setEnabled(True)
+            self.preview.show_note(found[1])
 
         def failed(exc: Exception) -> None:
-            self.preview.setPlainText(tr("The note can't be read: {}").format(exc))
+            if self.current() is item:
+                self.preview.setPlainText(tr("The note can't be read: {}").format(exc))
 
-        self._tasks.run(lambda: path.read_text(encoding="utf-8", errors="replace"), done, failed)
+        self._tasks.run(work, done, failed)
 
     def _follow(self, url: QUrl) -> None:
         if url.scheme() == "https":
             QDesktopServices.openUrl(url)
 
     def _edit(self) -> None:
-        item = self.current()
-        if item and (path := self._service.note_path(item)):
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        if self._note is not None:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._note)))
 
-    def _exported(self, _: object) -> None:
-        self.reload()
-        self.changed.emit()
+    def _export(self, work: Callable[[], object]) -> None:
+        """One export at a time: the buttons are off until it has finished."""
+        if self._exporting:
+            return
+        self._exporting = True
+        self.one.setEnabled(False)
+        self.all.setEnabled(False)
+
+        def finished(problem: Exception | None = None) -> None:
+            self._exporting = False
+            self.all.setEnabled(True)
+            self.one.setEnabled(self.current() is not None)
+            if problem is None:
+                self.reload()
+                self.changed.emit()
+            else:
+                self._tasks.report(problem)
+
+        self._tasks.run(work, lambda _: finished(), finished)
 
     def _export_one(self) -> None:
         if item := self.current():
             self._wanted = item.id
-            self._tasks.run(lambda: self._service.export_note(item.id), self._exported)
+            self._export(lambda: self._service.export_note(item.id))
 
     def _export_all(self) -> None:
-        self._tasks.run(lambda: self._service.rebuild_exports(jsonl=False), self._exported)
+        self._export(lambda: self._service.rebuild_exports(jsonl=False))

@@ -29,6 +29,7 @@ class Tasks(QObject):
     def __init__(self) -> None:
         super().__init__()
         self._pool = ThreadPoolExecutor(4, thread_name_prefix="gui")
+        self._closed = False
         self._done.connect(self._deliver, Qt.ConnectionType.QueuedConnection)
 
     def run(self, work: Callable[[], Any], ok: Done | None = None,
@@ -44,7 +45,8 @@ class Tasks(QObject):
                 if ok is not None:
                     self._done.emit((ok, result))
 
-        self._pool.submit(job)
+        if not self._closed:
+            self._pool.submit(job)
 
     def report(self, exc: Exception) -> None:
         if isinstance(exc, Refused):
@@ -55,9 +57,12 @@ class Tasks(QObject):
     @Slot(object)
     def _deliver(self, pair: tuple[Done, Any]) -> None:
         function, value = pair
-        function(value)
+        if not self._closed:
+            function(value)
 
     def close(self) -> None:
+        """After this, work that is asked for is dropped and no result is delivered."""
+        self._closed = True
         self._pool.shutdown(wait=True, cancel_futures=True)
 
 
@@ -70,6 +75,7 @@ class EngineBridge(QObject):
     def __init__(self, service: Service) -> None:
         super().__init__()
         self._incoming.connect(self._forward, Qt.ConnectionType.QueuedConnection)
+        self._closed = False
         self._unsubscribe = service.subscribe(self._publish)
 
     def _publish(self, event: Event) -> None:
@@ -77,7 +83,10 @@ class EngineBridge(QObject):
 
     @Slot(object)
     def _forward(self, event: Event) -> None:
-        self.received.emit(event)
+        if not self._closed:
+            self.received.emit(event)
 
     def close(self) -> None:
-        self._unsubscribe()
+        if not self._closed:
+            self._closed = True
+            self._unsubscribe()

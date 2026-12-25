@@ -114,7 +114,7 @@ def _waiting_for_review(session: Session, url: str) -> list[Job]:
     try:
         video_id = parse_url(url).video_id
     except InvalidUrl:
-        return []
+        return []  # Nothing waits for a bad link. Adding it next reports the link itself.
     jobs = session.service.list_jobs(JobFilter(states=frozenset({JobState.NEEDS_REVIEW})))
     return [job for job in jobs if job.video_id == video_id]
 

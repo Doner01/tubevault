@@ -13,17 +13,21 @@ from tubevault.engine.service import Service
 
 from ..common import StateStack, button, plain_label
 from ..i18n import tr
+from ..tasks import Tasks
 
 SEEK_MS = 10_000
 SPEEDS = (0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0)
 
 
 class PlayerPage(QWidget):
-    def __init__(self, service: Service) -> None:
+    def __init__(self, service: Service, tasks: Tasks) -> None:
         super().__init__()
         self.setObjectName("playerPage")
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self._service = service
+        # It takes the keys after a video is opened, but it is not a stop for Tab.
+        # While it holds them, the style sheet draws the focus ring around the page.
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._service, self._tasks = service, tasks
         self.current_item: ArchiveItem | None = None
         self._path: Path | None = None
         self.player = QMediaPlayer(self)
@@ -81,7 +85,7 @@ class PlayerPage(QWidget):
         self.player.playbackStateChanged.connect(self._state_changed)
         self.player.errorOccurred.connect(lambda _e, text: self._show_problem(text))
         for key, action in (
-            (Qt.Key.Key_Space, self.toggle),
+            (Qt.Key.Key_Space, self._space),
             (Qt.Key.Key_Left, lambda: self._step(-SEEK_MS)),
             (Qt.Key.Key_Right, lambda: self._step(SEEK_MS)),
         ):
@@ -97,13 +101,26 @@ class PlayerPage(QWidget):
 
     def load(self, item: ArchiveItem) -> None:
         self.current_item = item
-        self._path = self._service.media_path(item)
+        self._path = None
         self.title.setText(item.title)
         self._show_problem("")
         self.stack.show_state()
-        self.player.setSource(QUrl.fromLocalFile(str(self._path)))
-        self.player.play()
         self.setFocus()
+
+        def ready(path: Path) -> None:
+            if self.current_item is item:
+                self._path = path
+                self.player.setSource(QUrl.fromLocalFile(str(path)))
+                self.player.play()
+
+        self._tasks.run(lambda: self._service.media_path(item), ready)
+
+    def _space(self) -> None:
+        # Space is play and pause, except on the one button it would otherwise never press.
+        if self.external.hasFocus():
+            self.external.click()
+        else:
+            self.toggle()
 
     def toggle(self) -> None:
         if self.player.playbackState() is QMediaPlayer.PlaybackState.PlayingState:
@@ -121,6 +138,7 @@ class PlayerPage(QWidget):
     def _state_changed(self, state: QMediaPlayer.PlaybackState) -> None:
         playing = state is QMediaPlayer.PlaybackState.PlayingState
         self.play.setText(tr("Pause") if playing else tr("Play"))
+        self.play.setAccessibleName(self.play.text())
 
     def _show_problem(self, text: str) -> None:
         self.problem.setText(tr("This file can't be played here: {}").format(text) if text else "")

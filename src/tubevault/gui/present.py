@@ -126,6 +126,9 @@ def stage_line(job: Job, now: datetime) -> str:
         return tr("Failed: {}").format(message or tr("Open the log for details."))
     if job.state is JobState.QUEUED and job.error_code:
         return problem or message
+    if job.state is JobState.PAUSED and job.error_code and message:
+        # The engine paused it, for example for a full disk. The user's own pause has no code.
+        return tr("Paused: {}").format(message)
     return {
         JobState.PROBING: tr("Reading video details"),
         JobState.NEEDS_REVIEW: tr("Waiting for a rights review"),

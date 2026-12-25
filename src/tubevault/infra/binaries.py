@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import sys
@@ -124,7 +125,7 @@ class BinaryResolver:
 
     def _candidates(self, name: BinaryName, configured: Path | None) -> Iterator[Path]:
         """The path from settings, then the app's own copy, then PATH."""
-        found = self._which(name)
+        found = self._on_path(name)
         options = (
             configured,
             self._managed_dir / executable_name(name),
@@ -135,6 +136,16 @@ class BinaryResolver:
             if path is not None and path not in seen and path.is_file():
                 seen.add(path)
                 yield path
+
+    def _on_path(self, name: BinaryName) -> str | None:
+        """Windows also looks in the current folder, where a download may sit. PATH only."""
+        found = self._which(name)
+        if found is None or Path(found).is_absolute():
+            return found
+        for folder in os.environ.get("PATH", "").split(os.pathsep):
+            if Path(folder).is_absolute() and (found := self._which(str(Path(folder, name)))):
+                return found
+        return None
 
     def _check_file(self, name: BinaryName, path: Path) -> BinaryHealth:
         try:

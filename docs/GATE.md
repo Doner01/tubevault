@@ -104,11 +104,30 @@ No blocking questions.
 
 - `doctor` prints an informational `sim` line (`off` or `on`, with key source only) and adds
   optional `sim_enabled` and `sim_key_source` fields to `DoctorOut`.
-- PyInstaller (`packaging/tubevault.spec`) builds a single console-capable `--onedir` executable
-  that handles both CLI commands and `tubevault gui`, bundling SQLite migrations and `keyring`
-  backends while excluding unused Qt WebEngine/QML/Quick/3D/PDF/Charts modules.
+- PyInstaller (`packaging/tubevault.spec`) builds one `--onedir` folder with two executables that
+  share their libraries: `tubevault` (console; every CLI command and `tubevault gui`) and
+  `tubevault-gui` (no console; what the Start-menu shortcut opens). It bundles the SQLite
+  migrations, the GUI icons and the `keyring` backends, and excludes unused Qt
+  WebEngine/QML/Quick/3D/PDF/Charts modules.
 - `tests/live/test_live_archive.py` (`@pytest.mark.live`) is the only test allowed to use real
   sockets, and only when `TUBEVAULT_LIVE=1` is set alongside `TUBEVAULT_LIVE_URL`.
 - GitHub Actions (`.github/workflows/ci.yml`) runs lint, mypy, non-GUI tests with coverage,
-  offscreen GUI tests, and PyInstaller builds with `--version` and `doctor --json` smoke tests on
-  Windows, macOS, and Linux.
+  offscreen GUI tests, and PyInstaller builds on Windows, macOS, and Linux, on Python 3.12 (the
+  interpreter that 0.1.0 shipped). Coverage is measured without `gui/` and must be at least 80%
+  overall and at least 90% for `domain/` and for `engine/` (SPEC section 12).
+- Every build is checked by `packaging/smoke_check.py` in an empty temporary profile: `--version`,
+  `doctor --json`, and a start of `tubevault-gui` on the offscreen Qt platform. The window counts
+  as started when a second start exits with `0`, which it does only after it has reached the
+  first one's single-instance server. Playing a file in the frozen media player is not tested.
+- A release is made by pushing a tag `vX.Y.Z` (`.github/workflows/release.yml`). It first runs the
+  whole CI workflow and stops unless the tag equals `v` + the version in `pyproject.toml` and the
+  frozen `tubevault --version` reports the same version. It publishes
+  `TubeVault-Setup-<version>.exe` (Inno Setup, `packaging/tubevault.iss`, per-user, unsigned),
+  `TubeVault-windows-<version>-portable.zip`, `TubeVault-macos-<version>.tar.gz`,
+  `TubeVault-linux-<version>.tar.gz` and `SHA256SUMS.txt`, and fails if one of them is missing.
+  None of them is code-signed. Version 0.1.0 was published before these checks existed, while CI
+  was failing on its commit, and has no checksum file.
+- The installer replaces the program folder's `_internal` directory on an upgrade and never
+  touches the library or the per-user data folder; uninstalling leaves both in place. The
+  executables carry no Windows version resource (the installed version is shown by
+  `tubevault --version` and in Windows' list of installed apps).

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from datetime import date
 from pathlib import Path
 
@@ -124,3 +125,26 @@ def test_an_old_deno_does_not_count(tmp_path: Path, version: str) -> None:
     health = resolver(tmp_path, runner, make(tmp_path / "deno")).check("deno")
     assert health.error_code is ErrorCode.JS_RUNTIME_MISSING
     assert "2.3.0" in (health.detail or "")
+
+
+def test_a_program_in_the_current_folder_is_not_on_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Section 4.2 names PATH. Windows would also run a file planted where the user stands."""
+    planted = make(tmp_path / "downloads" / executable_name("ffmpeg"))
+    real = make(tmp_path / "bin" / executable_name("ffmpeg"))
+    for file in (planted, real):
+        file.chmod(0o755)
+    monkeypatch.chdir(planted.parent)
+
+    def check() -> tuple[HealthStatus, Path | None, list[list[str]]]:
+        runner = FakeRunner([FakeProcess(out(WORKING["ffmpeg"]))])
+        health = BinaryResolver(runner, tmp_path / "managed", today=lambda: TODAY).check("ffmpeg")
+        return health.status, health.path, runner.calls
+
+    monkeypatch.setenv("PATH", os.pathsep.join(["", "."]))
+    assert check() == (HealthStatus.MISSING, None, [])
+    monkeypatch.setenv("PATH", os.pathsep.join([".", str(real.parent)]))
+    status, path, calls = check()
+    assert (status, path) == (HealthStatus.OK, real)
+    assert [Path(argv[0]) for argv in calls] == [real]

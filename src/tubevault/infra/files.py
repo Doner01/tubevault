@@ -6,6 +6,7 @@ import hashlib
 import os
 import shutil
 import stat
+import sys
 import tempfile
 from collections.abc import Callable, Collection, Iterator
 from datetime import datetime
@@ -142,7 +143,7 @@ class FileStore:
                 video_id=job.video_id,
                 upload_date=job.upload_date,
                 extension=extension,
-                max_chars=MAX_PATH_CHARS - len(str(folder)) - 1,
+                max_chars=MAX_PATH_CHARS - len(str(folder).encode("utf-16-le")) // 2 - 1,
                 label=label,
             )
             if not path.exists() and not path.is_symlink() and not is_taken(self.relative(path)):
@@ -171,7 +172,11 @@ class FileStore:
         self._check_inside(target.parent)
         if target.exists():
             raise FileExistsError(f"{target.name} already exists")
-        source.replace(target)
+        if sys.platform == "win32":
+            # Unlike replace, this fails if another job took the name since the check above.
+            source.rename(target)
+        else:
+            source.replace(target)
 
     def relative(self, path: Path) -> str:
         return path.relative_to(self.library).as_posix()

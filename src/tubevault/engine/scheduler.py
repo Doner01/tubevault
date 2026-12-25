@@ -45,9 +45,7 @@ STALL_S: Final = 180
 HEALTH_RECHECK_S: Final = 30
 SHUTDOWN_S: Final = 40
 _QUEUED: Final = JobFilter(states=frozenset({JobState.QUEUED}))
-_WAITING: Final = JobFilter(
-    states=frozenset({JobState.PROBING, JobState.QUEUED, JobState.RETRY_WAIT})
-)
+_WAITING: Final = frozenset({JobState.PROBING, JobState.QUEUED, JobState.RETRY_WAIT})
 _PAUSABLE: Final = frozenset(
     {JobState.RUNNING, JobState.QUEUED, JobState.RETRY_WAIT, JobState.PAUSED}
 )
@@ -212,7 +210,10 @@ class Scheduler:
         if self._reserved or not self.gate.is_open or not self._health.is_known:
             return
         for job in self._jobs.due_retries(now):
-            self._ledger.move(job.id, JobState.QUEUED, code="RETRYING", message="Trying again")
+            try:
+                self._ledger.move(job.id, JobState.QUEUED, code="RETRYING", message="Trying again")
+            except InvalidTransition:
+                continue  # "Retry now" or another process moved it since the list was read.
             self._look = True
         if self._health.probe_problem() is None:
             self._start_probe()
@@ -276,6 +277,9 @@ class Scheduler:
         no_room: ErrorCode | None = None
         settings = self._settings()
         if self._running_downloads() >= settings.max_concurrent:
+            return
+        if not self._is_due(self._last_download_at, settings.job_gap_seconds):
+            self._look = True  # Nothing may start yet, so the queue is not read at all.
             return
         disk = self._disk.read()
         for job in self._jobs.list_jobs(_QUEUED):
@@ -373,7 +377,7 @@ class Scheduler:
             if not active.is_probe:
                 self._last_download_at = self._runtime.monotonic()
             job = self._jobs.get(active.job_id)
-            reason = active.reason
+            reason = self._asked_by_another_process(job, active) or active.reason
             del self._active[active.job_id]
             if reason is not None:
                 self.outcomes.interrupted(job, reason)
@@ -388,6 +392,17 @@ class Scheduler:
             self._publish_status()
 
     # Requests from the user
+
+    @staticmethod
+    def _asked_by_another_process(job: Job, active: ActiveJob) -> Interruption | None:
+        """A request written since the last tick. The worker ended before it was seen, and
+        saving the worker's own result would erase it, so it is followed here (section 4.7)."""
+        if job.control_request is ControlRequest.CANCEL:
+            return None if job.state is JobState.COMPLETED else Interruption.CANCEL
+        if job.control_request is ControlRequest.PAUSE and active.reason is not Interruption.CANCEL:
+            pausable = job.state is JobState.RUNNING and active.stage not in _UNPAUSABLE
+            return Interruption.PAUSE if pausable else None
+        return None
 
     def _apply_control_requests(self) -> None:
         """Requests written by another process, such as the command line."""
@@ -463,7 +478,8 @@ class Scheduler:
                 return None
             if self.gate.is_blocked:
                 return Standstill(status.code)
-            waiting = {job.state for job in self._jobs.list_jobs(_WAITING)}
+            # Only the states are needed, so the jobs themselves are not loaded.
+            waiting = _WAITING & self._jobs.count_by_state().keys()
             if not waiting:
                 return Standstill()
             if not self.gate.is_open or not self._health.is_known or not self._health.is_current:

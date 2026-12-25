@@ -14,6 +14,7 @@ from tubevault.engine import checkpoint
 from tubevault.engine.checkpoint import Checkpoint
 from tubevault.engine.events import Event, JobChanged
 from tubevault.engine.service import Refused
+from tubevault.infra.files import FileStore
 
 MOMENTS: list[tuple[Moment, int]] = [
     ("download", 1),
@@ -144,17 +145,18 @@ def test_cancel_is_refused_once_the_file_is_being_saved(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     job = world.add_ready()
-    real = Path.replace
+    move_into_place = FileStore.move_into_place
     refused: list[bool] = []
 
-    def replace(self: Path, target: Path) -> Path:
-        if self.parent == world.staging(job) and Path(target).parent != self.parent:
-            with pytest.raises(Refused, match="being saved"):
-                world.service.cancel(job.id)
-            refused.append(True)
-        return real(self, target)
+    def move(self: FileStore, source: Path, target: Path) -> None:
+        # The move itself is a rename on Windows and a replace elsewhere.
+        assert source.parent == world.staging(job)
+        with pytest.raises(Refused, match="being saved"):
+            world.service.cancel(job.id)
+        refused.append(True)
+        move_into_place(self, source, target)
 
-    monkeypatch.setattr(Path, "replace", replace)
+    monkeypatch.setattr(FileStore, "move_into_place", move)
     world.run()
     assert refused == [True]
     assert world.state(job) is JobState.COMPLETED

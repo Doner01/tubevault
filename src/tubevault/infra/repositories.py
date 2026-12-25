@@ -32,7 +32,7 @@ from tubevault.domain.models import (
     VaultStatus,
     to_iso,
 )
-from tubevault.domain.states import INACTIVE_STATES, transition
+from tubevault.domain.states import FINAL_STATES, INACTIVE_STATES, transition
 
 from .db import Database
 
@@ -248,7 +248,7 @@ class JobRepository:
             state = transition(
                 job.state, target, has_rights=has_rights, crash_recovery=crash_recovery
             )
-            values = {**_side_effects(job.state, state), **changes}
+            values = {**_side_effects(job, state), **changes}
             values |= {"state": state, "updated_at": self._now()}
             try:
                 _update(connection, "jobs", job_id, values)
@@ -382,9 +382,17 @@ def _marks(values: Collection[object]) -> str:
     return ", ".join("?" for _ in values)
 
 
-def _side_effects(current: JobState, target: JobState) -> dict[str, object]:
+def _side_effects(job: Job, target: JobState) -> dict[str, object]:
     """Fields that would be stale after a state change. Explicit changes override these."""
-    values: dict[str, object] = {"control_request": None}
+    current = job.state
+    values: dict[str, object] = {}
+    # A request from another process stays until the engine has read it. It ends when this
+    # step does what was asked, or when the user resumes or retries, which is the newer wish.
+    settled = target in FINAL_STATES or (
+        target is JobState.PAUSED and job.control_request is not ControlRequest.CANCEL
+    )
+    if settled or current in {JobState.PAUSED, JobState.FAILED}:
+        values["control_request"] = None
     if current is JobState.RUNNING:
         values |= {"worker_pid": None, "worker_started_at": None}
     if target is not JobState.RETRY_WAIT:

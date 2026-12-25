@@ -16,6 +16,7 @@ import pytest
 from fakes.engine_process import FINALIZE
 from fakes.world import A, B, World
 from tubevault.domain.models import ControlRequest, Job, JobState
+from tubevault.engine import checkpoint
 from tubevault.engine.active import Interruption
 from tubevault.engine.archiver import Archiver
 from tubevault.infra.process import process_started_at, stop_orphan
@@ -298,7 +299,7 @@ def test_two_versions_of_a_video_get_their_own_file_and_note(world: World) -> No
 
 
 def test_a_crash_before_the_duplicate_check_never_archives_twice(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The file is in the library, and so is an archive row for it made some other way."""
     job = world.add_ready(loudness_preset="r128")
@@ -306,10 +307,28 @@ def test_a_crash_before_the_duplicate_check_never_archives_twice(
         patch.setattr(Archiver, "commit", crash)
         with pytest.raises(Crash):
             world.tick()
+    [media] = world.media()
     with monkeypatch.context() as patch:
         patch.setattr(Archiver, "commit", duplicate)
         world.restart()
     assert world.state(job) is JobState.QUEUED
+    assert world.media() == [media], "recovery never deletes a file in the library"
+    said = [r.getMessage() for r in caplog.records if r.name == "tubevault.engine.recovery"]
+    assert len(said) == 1
+    assert job.id in said[0]
+    assert media.name in said[0]
+
+
+def test_a_damaged_checkpoint_is_ignored_and_the_log_says_so(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert checkpoint.load(tmp_path) is None
+    assert caplog.records == [], "a job that has not finished anything is not a problem"
+    (tmp_path / "checkpoint.json").write_text("{ not json")
+    assert checkpoint.load(tmp_path) is None
+    assert [(r.levelname, str(tmp_path) in r.getMessage()) for r in caplog.records] == [
+        ("WARNING", True)
+    ]
 
 
 def duplicate(*_: object) -> None:

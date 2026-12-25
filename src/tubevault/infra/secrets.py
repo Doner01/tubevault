@@ -8,14 +8,13 @@ import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Final, Protocol
-
-import keyring
-from keyring.backend import KeyringBackend as NativeBackend
-from keyring.backends.chainer import ChainerBackend
-from keyring.errors import KeyringError, PasswordDeleteError
+from functools import cache
+from typing import TYPE_CHECKING, Final, Protocol
 
 from tubevault import APP_NAME
+
+if TYPE_CHECKING:
+    from keyring.backend import KeyringBackend as NativeBackend
 
 _log = logging.getLogger(__name__)
 
@@ -26,19 +25,22 @@ _UNAVAILABLE_MSG: Final = (
 )
 
 
+# keyring costs about a tenth of a second to import, so it is loaded only when a key is needed.
+
+
+@cache
 def _backend_errors() -> tuple[type[BaseException], ...]:
+    from keyring.errors import KeyringError
+
     errors: list[type[BaseException]] = [KeyringError, OSError, RuntimeError]
     if sys.platform == "win32":
         try:
             from win32ctypes.pywin32 import pywintypes  # type: ignore[import-untyped]
         except ImportError:
-            pass
+            pass  # keyring then uses another backend, which cannot raise this error.
         else:
             errors.append(pywintypes.error)
     return tuple(errors)
-
-
-_KEYCHAIN_ERRORS: Final = _backend_errors()
 
 
 class SecretStatus(StrEnum):
@@ -69,6 +71,8 @@ class KeyringBackend(Protocol):
 
 def _is_secure_backend(backend: NativeBackend) -> bool:
     """Reject missing, null, fail, and plaintext backends."""
+    from keyring.backends.chainer import ChainerBackend
+
     if isinstance(backend, ChainerBackend):
         return any(_is_secure_backend(child) for child in backend.backends)
     module = type(backend).__module__.lower()
@@ -83,6 +87,9 @@ def _is_secure_backend(backend: NativeBackend) -> bool:
 
 
 def _default_backend() -> KeyringBackend | None:
+    import keyring
+    from keyring.errors import KeyringError
+
     try:
         backend = keyring.get_keyring()
     except KeyringError:
@@ -122,7 +129,7 @@ class SecretStore:
         """Return (accessible, key). Distinguishes an empty keychain from an unreadable one."""
         try:
             stored = backend.get_password(self._service, SIM_KEY_NAME)
-        except _KEYCHAIN_ERRORS:
+        except _backend_errors():
             _log.warning("the OS keychain could not be read")
             return False, None
         cleaned = (stored or "").strip()
@@ -171,12 +178,14 @@ class SecretStore:
             raise KeychainUnavailable(_UNAVAILABLE_MSG)
         try:
             backend.set_password(self._service, SIM_KEY_NAME, cleaned)
-        except _KEYCHAIN_ERRORS as exc:
+        except _backend_errors() as exc:
             _log.warning("the OS keychain could not save the Sim API key")
             raise KeychainUnavailable(_UNAVAILABLE_MSG) from exc
 
     def delete_sim_key(self) -> None:
         """Remove the key from the OS keychain, if present."""
+        from keyring.errors import PasswordDeleteError
+
         backend = self._backend()
         if backend is None:
             raise KeychainUnavailable(_UNAVAILABLE_MSG)
@@ -184,7 +193,7 @@ class SecretStore:
             backend.delete_password(self._service, SIM_KEY_NAME)
         except PasswordDeleteError:
             return
-        except _KEYCHAIN_ERRORS as exc:
+        except _backend_errors() as exc:
             _log.warning("the OS keychain could not delete the Sim API key")
             raise KeychainUnavailable(_UNAVAILABLE_MSG) from exc
 

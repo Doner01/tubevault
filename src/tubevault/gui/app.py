@@ -17,7 +17,7 @@ from tubevault.engine.startup import open_service
 from .i18n import tr
 from .main_window import MainWindow
 from .tasks import Tasks
-from .theme import qss
+from .theme import app_icon, apply
 
 _WAIT_MS = 500
 
@@ -54,6 +54,8 @@ def listen(name: str, window: MainWindow) -> QLocalServer:
             try:
                 Message.model_validate_json(bytes(socket.readAll().data()))
             except ValidationError:
+                # Any program of this user can write to the socket. What is not our one
+                # message asks for nothing, so it is dropped and the window stays as it is.
                 return
             window.showNormal()
             window.raise_()
@@ -73,7 +75,8 @@ def run() -> int:
     app = QApplication.instance() or QApplication(sys.argv[:1])
     assert isinstance(app, QApplication)
     app.setApplicationName(APP_NAME)
-    app.setStyleSheet(qss())
+    apply(app)
+    app.setWindowIcon(app_icon())
     try:
         service = open_service()
     except (DatabaseError, OSError) as exc:
@@ -85,8 +88,9 @@ def run() -> int:
             return 0
         window = MainWindow(service, Tasks())
         server = listen(name, window)
-        # If the command line runs the queue, this window still shows it and adds to it.
-        service.start()
+        # If the command line runs the queue, this window still shows it and adds to it,
+        # and runs it once the command line has ended.
+        window.run_queue()
         window.start()
         window.show()
         if service.corrupt_settings_copy is not None:

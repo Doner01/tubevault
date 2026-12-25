@@ -31,6 +31,12 @@ def test_redaction(text: str, expected: str) -> None:
     assert UNIX(text) == expected
 
 
+def test_a_key_header_is_hidden_in_its_bytes_form() -> None:
+    """HTTP libraries keep headers as bytes, and that form can end up in a traceback."""
+    assert UNIX("[(b'X-API-Key', b'abc123')]") == "[(b'X-API-Key', b'[redacted]')]"
+    assert UNIX("x-api-key: bob") == "x-api-key: [redacted]"
+
+
 class WindowsPath:
     """Lets the Windows form be tested on every platform."""
 

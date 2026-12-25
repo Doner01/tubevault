@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import (
+    QBoxLayout,
     QCheckBox,
     QComboBox,
     QHBoxLayout,
@@ -20,6 +22,9 @@ from .common import button, plain_label, set_tone
 from .i18n import tr
 from .tasks import Tasks
 from .viewmodels import AddBarVM
+
+URL_ROOM = 160
+"""The link field's hint needs this width. With less beside the choices, it gets its own line."""
 
 
 class AddBar(QWidget):
@@ -54,14 +59,17 @@ class AddBar(QWidget):
         self.terms_button = button(tr("Read the notice"), "termsButton", self.terms_wanted.emit)
         self.reason = plain_label(name="urlReason", wrap=True)
 
-        row = QHBoxLayout()
-        row.addWidget(self.url, 1)
+        self._row = QHBoxLayout()
+        self._row.addWidget(self.url, 1)
+        self._choices = QHBoxLayout()
         for widget in (self.format, self.container, self.normalize, self.add_button,
                        self.batch_button, self.terms_button):  # fmt: skip
-            row.addWidget(widget)
-        layout = QVBoxLayout(self)
-        layout.addLayout(row)
-        layout.addWidget(self.reason)
+            self._choices.addWidget(widget)
+        self._row.addLayout(self._choices)
+        self._row.setAlignment(self._choices, Qt.AlignmentFlag.AlignLeft)
+        self._outer = QVBoxLayout(self)
+        self._outer.addLayout(self._row)
+        self._outer.addWidget(self.reason)
 
         self.url.textChanged.connect(vm.set_url)
         self.url.returnPressed.connect(self.add)
@@ -105,9 +113,28 @@ class AddBar(QWidget):
         self.reason.setText(message)
         self.reason.setVisible(bool(message))
         set_tone(self.reason, "danger" if self.vm.url_reason else "")
+        self._fit()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self) -> None:
+        """One line while the link field has room; in a narrow window it goes above the rest."""
+        margins = self._outer.contentsMargins()
+        spare = (
+            self.width() - margins.left() - margins.right()
+            - self._row.spacing() - self._choices.sizeHint().width()
+        )  # fmt: skip
+        wanted = (
+            QBoxLayout.Direction.LeftToRight if spare >= URL_ROOM
+            else QBoxLayout.Direction.TopToBottom
+        )  # fmt: skip
+        if self._row.direction() != wanted:
+            self._row.setDirection(wanted)
 
     def _health_ok(self) -> bool:
-        return self.vm._health.ytdlp_ok
+        return self.vm.ytdlp_ok
 
     def add(self) -> None:
         if self._busy or self.vm.blocked_reason:

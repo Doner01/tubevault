@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QButtonGroup, QFrame, QStatusBar, QToolButton, QVBoxLayout
 
 from tubevault.engine.service import BinaryHealth, DiskLevel, HealthStatus
@@ -66,6 +66,11 @@ class StatusBar(QStatusBar):
         self.queue = self._item("statusQueue")
         self.ytdlp.clicked.connect(lambda _=False: self.engine_clicked.emit())
         self.ffmpeg.clicked.connect(lambda _=False: self.engine_clicked.emit())
+        for shown in (self.disk, self.queue):
+            # Section 6.5 gives only the engine items something to do. These two only tell,
+            # so neither Tab nor the mouse treats them as a button.
+            shown.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            shown.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
     def _item(self, name: str) -> QToolButton:
         item = QToolButton()

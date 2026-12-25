@@ -21,7 +21,13 @@ from tubevault.infra.db import DatabaseError
 from tubevault.infra.redact import Redactor
 from tubevault.infra.repositories import OutboxRepository
 from tubevault.infra.secrets import SecretStore, redact_secrets
-from tubevault.infra.sim import ExecuteOutcome, PollOutcome, PollResult, SimClient
+from tubevault.infra.sim import (
+    ExecuteOutcome,
+    ExecuteResult,
+    PollOutcome,
+    PollResult,
+    SimClient,
+)
 
 from .events import EventBus, OutboxChanged
 from .live_settings import LiveSettings
@@ -29,6 +35,7 @@ from .runtime import Runtime
 
 _log = logging.getLogger(__name__)
 _MISSING_KEY_MSG: Final = "Sim API key is not set. Set SIM_API_KEY or save it in Settings."
+_CHECK_SIM_MSG: Final = "Check Sim before sending again."
 _TIMEOUT_TWICE_MSG: Final = (
     "Sim did not respond after retrying with the same run ID. Check Sim before sending again."
 )
@@ -161,7 +168,15 @@ class OutboxWorker:
             http_status=entry.http_status,
             last_error=None,
         )
-        result = self._client.execute(workflow_id, sending.run_id, sending.payload, api_key=key)
+        unexpected: str | None = None
+        try:
+            result = self._client.execute(workflow_id, sending.run_id, sending.payload, api_key=key)
+        except Exception as exc:  # noqa: BLE001 - nobody knows whether the request left
+            # Left as "sending", the entry would be stuck until the next start, and the
+            # entries after it would not be sent in this pass. Treat it like a lost connection.
+            _log.exception("sending outbox entry %s to Sim failed unexpectedly", entry.id)
+            unexpected = f"Sending to Sim failed unexpectedly ({type(exc).__name__})."
+            result = ExecuteResult(ExecuteOutcome.NETWORK_ERROR, message=unexpected)
         now = self._runtime.now()
         if result.outcome is ExecuteOutcome.ACCEPTED:
             with self._state_lock:
@@ -210,7 +225,8 @@ class OutboxWorker:
                     self._network_retried.add(entry.id)
             if already_retried:
                 self.reset_entry(entry.id)
-                self._save(entry.id, OutboxState.UNCERTAIN, last_error=_TIMEOUT_TWICE_MSG)
+                twice = f"{unexpected} {_CHECK_SIM_MSG}" if unexpected else _TIMEOUT_TWICE_MSG
+                self._save(entry.id, OutboxState.UNCERTAIN, last_error=twice)
             else:
                 self._save(
                     entry.id,
@@ -237,7 +253,7 @@ class OutboxWorker:
         http_status: int | None,
         reason: str,
     ) -> None:
-        poll = self._client.get_run(workflow_id, entry.run_id, api_key=api_key)
+        poll = self._get_run(workflow_id, entry, api_key)
         now = self._runtime.now()
         if poll.outcome is PollOutcome.COMPLETED:
             self.reset_entry(entry.id)
@@ -282,8 +298,20 @@ class OutboxWorker:
                 last_error=_MISSING_KEY_MSG,
             )
             return
-        poll = self._client.get_run(workflow_id, entry.run_id, api_key=key)
+        poll = self._get_run(workflow_id, entry, key)
         self._apply_poll(entry, poll, started)
+
+    def _get_run(self, workflow_id: str, entry: OutboxEntry, api_key: str) -> PollResult:
+        try:
+            return self._client.get_run(workflow_id, entry.run_id, api_key=api_key)
+        except Exception as exc:  # noqa: BLE001 - the run's state is simply not known yet
+            # Without an answer the entry would keep its state and its time, and be asked
+            # about again on every tick. Treat it like a lost connection.
+            _log.exception("checking outbox entry %s in Sim failed unexpectedly", entry.id)
+            return PollResult(
+                PollOutcome.NETWORK_ERROR,
+                message=f"Checking the run in Sim failed unexpectedly ({type(exc).__name__}).",
+            )
 
     def _apply_poll(self, entry: OutboxEntry, poll: PollResult, started: datetime) -> None:
         now = self._runtime.now()

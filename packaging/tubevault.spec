@@ -1,14 +1,21 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller spec for TubeVault: CLI (tubevault) and windowless GUI (tubevault-gui)."""
 
+import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
 
 ROOT = Path(SPECPATH).parent
 
+# Only Windows takes an .ico. macOS wants .icns, and Linux has no icon in the file at all.
+ICON = (
+    str(ROOT / "src" / "tubevault" / "gui" / "icons" / "app.ico") if sys.platform == "win32" else None
+)
+
 datas = [
     *collect_data_files("tubevault.infra", includes=["migrations/*.sql"]),
+    *collect_data_files("tubevault.gui", includes=["icons/*.png", "icons/*.ico"]),
     *copy_metadata("keyring"),
 ]
 
@@ -73,6 +80,7 @@ exe = EXE(
     strip=False,
     upx=False,
     console=True,
+    icon=ICON,
 )
 
 gui_exe = EXE(
@@ -86,6 +94,7 @@ gui_exe = EXE(
     strip=False,
     upx=False,
     console=False,
+    icon=ICON,
 )
 
 coll = COLLECT(
